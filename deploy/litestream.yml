@@ -1,0 +1,7 @@
+# Litestream copies every SQLite write to the replica about once a second.
+# LITESTREAM_REPLICA_URL is gcs://<bucket>/ytiq.db on Cloud Run,
+# or file:///some/dir to try it locally.
+dbs:
+  - path: ${YTIQ_DB_PATH}
+    replicas:
+      - url: ${LITESTREAM_REPLICA_URL}

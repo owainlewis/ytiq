@@ -1,0 +1,12 @@
+.git
+.venv
+.env
+.pytest_cache
+**/__pycache__
+data
+web/node_modules
+web/dist
+ytiq/static
+tests
+*.md
+!deploy/*.md

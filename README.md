@@ -24,6 +24,10 @@ Keys are saved on your computer in `~/.ytiq`, along with your data. Change them 
 
 If you prefer, keys can also go in a `.env` file or environment variables (see `.env.example`). A key saved in the app wins over one in `.env`.
 
+## Host it on Google Cloud
+
+To run ytiq on Cloud Run behind Google sign-in, see [deploy/README.md](./deploy/README.md).
+
 ## How scores work
 
 **Outlier score** = video views ÷ the channel's median views. The median comes from the channel's last 30 videos of the same format (long-form or Shorts) that are at least 7 days old. The median is used because one viral hit would distort an average.
@@ -71,6 +75,7 @@ ytiq is two parts. The backend is a Python package (FastAPI and SQLite) that cal
 ### Subdirectories & System Boundaries
 
 - ytiq: [ytiq/README.md](./ytiq/README.md) - The whole backend: CLI, `/api` routes, sync and scoring, settings, SQLite schema, and the YouTube, Supadata and Claude clients.
+- deploy: [deploy/README.md](./deploy/README.md) - Cloud Run deploy: container entrypoint, Litestream backup of the SQLite file, Google sign-in (IAP).
 - web: [web/README.md](./web/README.md) - Build setup for the web UI. The source is under [web/src](./web/src/README.md).
 - `tests/`: backend tests. No contract.
 - `ytiq/static/`: built UI. Build output, no contract.

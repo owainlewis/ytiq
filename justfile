@@ -36,3 +36,14 @@ build:
 # Run backend tests
 test:
     uv run pytest
+
+# Deploy to Cloud Run behind Google sign-in. Needs YTIQ_PROJECT and YTIQ_IAP_MEMBER (see deploy/README.md)
+deploy:
+    deploy/deploy.sh
+
+# Save an API key to Secret Manager, e.g. `just secret youtube-api-key`. Run `just deploy` after.
+secret name:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    read -rsp "Paste the value for {{name}}: " value; echo
+    printf %s "$value" | gcloud --project "${YTIQ_PROJECT:?set YTIQ_PROJECT}" secrets versions add "{{name}}" --data-file=-
