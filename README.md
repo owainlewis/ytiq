@@ -59,3 +59,38 @@ Code layout:
 - `web/`: React + TypeScript + Tailwind + shadcn/ui, built into `ytiq/static/`
 
 Data lives in `~/.ytiq/` by default (SQLite database and cached channel avatars). Set `YTIQ_DB_PATH` to move it.
+
+## Blueprint
+
+This section is the contract index for the codebase. Each code folder has its own `README.md` with its interface, invariants and side effects.
+
+### System Overview
+
+ytiq is two parts. The backend is a Python package (FastAPI and SQLite) that calls the YouTube Data API, Supadata and Claude. The web UI is a React single-page app. The UI is built into `ytiq/static/` and the backend serves it, so the shipped tool is one process.
+
+### Subdirectories & System Boundaries
+
+- ytiq: [ytiq/README.md](./ytiq/README.md) - The whole backend: CLI, `/api` routes, sync and scoring, settings, SQLite schema, and the YouTube, Supadata and Claude clients.
+- web: [web/README.md](./web/README.md) - Build setup for the web UI. The source is under [web/src](./web/src/README.md).
+- `tests/`: backend tests. No contract.
+- `ytiq/static/`: built UI. Build output, no contract.
+
+### Global Invariants
+
+- The UI reaches the backend only through `/api` routes. JSON calls go through the `request` function in `web/src/lib/api.ts`. Two things load straight from a URL: channel avatar images (`/api/channels/{id}/avatar`) and the CSV export link (`/api/videos.csv`).
+- `pnpm build` in `web/` writes into `ytiq/static/` and clears it first. The backend route `spa` in `ytiq/app.py` serves those files.
+- The three key names are the same on both sides: `youtube_api_key`, `supadata_api_key`, `anthropic_api_key` (`ytiq/settings.py:KEYS`, `web/src/pages/settings.tsx`).
+- Without a YouTube key the UI sends every page to `/setup` (`web/src/App.tsx:RequireKey`, fed by `GET /api/status`).
+- App data is in one SQLite file at `config.DB_PATH`. Cached avatars are image files in `config.AVATAR_DIR`. A key saved in the app wins over the same key in the environment.
+- Every YouTube Data API call is counted in the `quota_usage` table before it is sent. Once the day's count would pass `config.DAILY_QUOTA_LIMIT`, calls are refused.
+
+### Global Side Effects
+
+- Disk: the SQLite database and cached avatars, in `~/.ytiq/` by default.
+- Network: YouTube Data API v3, Supadata transcripts, the Anthropic API, and thumbnail and avatar downloads.
+- Browser: the UI stores the theme in `localStorage` (`ytiq-theme`) and the sidebar state in a cookie (`sidebar_state`).
+
+### System Verification
+
+- Run: `uv run pytest` for the backend.
+- Run: `pnpm build` and `pnpm lint` in `web/` for the UI.
