@@ -36,6 +36,10 @@ Region defaults to `europe-west2`. Set `YTIQ_REGION` to change it.
 - A hard kill loses at most about one second of writes. A normal stop (SIGTERM) syncs first.
 - Cached avatars are not backed up. They download again when needed.
 
+## Use the hosted data from Claude
+
+`ytiq pull` restores the bucket's latest backup to `~/.ytiq/hosted.db` on your machine, and `ytiq mcp --hosted` reads it. Needs Litestream v0.3.x or v0.5.7+ locally and `gcloud auth application-default login`. Board writes from Claude are refused on the copy. See the root README.
+
 ## Try the container locally
 
 ```bash

@@ -8,6 +8,8 @@ load_dotenv()
 # API keys are read through settings.py: saved in the app first, then these env vars.
 # Data lives in ~/.ytiq so it stays put wherever the app is started from.
 DB_PATH = Path(os.environ.get("YTIQ_DB_PATH", str(Path.home() / ".ytiq" / "ytiq.db")))
+# Read copy of the Cloud Run database, written by `ytiq pull`, read by `ytiq mcp --hosted`.
+HOSTED_DB_PATH = Path(os.environ.get("YTIQ_HOSTED_DB_PATH", str(DB_PATH.parent / "hosted.db")))
 # Local copies of channel avatars. YouTube's image host rate-limits hotlinking.
 AVATAR_DIR = Path(os.environ.get("YTIQ_AVATAR_DIR", str(DB_PATH.parent / "avatars")))
 # On startup, skip channels refreshed within this many hours.

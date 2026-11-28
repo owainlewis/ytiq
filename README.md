@@ -36,7 +36,23 @@ For Claude Desktop, add the same command (`uvx` with args `--from git+https://gi
 
 Then tell Claude which channel is yours ("set my ytiq channel to …") so niche results leave it out. Try the prompts `idea_scan`, `title_study` and `review_my_channel`.
 
-The MCP server reads the **local** database only (`~/.ytiq`, or `YTIQ_DB_PATH`). It cannot see the hosted copy on Cloud Run. It spends no YouTube quota and no API credits, and its data is as fresh as your last refresh in the app. Tools and design: [docs/specs/2026-11-28-mcp-server.md](./docs/specs/2026-11-28-mcp-server.md).
+By default the MCP server reads the **local** database (`~/.ytiq`, or `YTIQ_DB_PATH`). It spends no YouTube quota and no API credits, and its data is as fresh as your last refresh in the app. Tools and design: [docs/specs/2026-11-28-mcp-server.md](./docs/specs/2026-11-28-mcp-server.md).
+
+### Use your hosted data
+
+If you run ytiq on Cloud Run (below), your real data lives there. `ytiq pull` copies it to `~/.ytiq/hosted.db`, and `ytiq mcp --hosted` reads that copy:
+
+```bash
+gcloud auth application-default login   # once, so Litestream can read the bucket
+YTIQ_PROJECT=your-project-id uvx --from git+https://github.com/owainlewis/ytiq ytiq pull
+claude mcp add ytiq -- uvx --from git+https://github.com/owainlewis/ytiq ytiq mcp --hosted
+```
+
+- Needs [Litestream](https://litestream.io/install/) v0.3.x or v0.5.7+ on your `PATH` (v0.5.0 to v0.5.6 can't read the backups).
+- Run `ytiq pull` again whenever you want fresh data. Claude's `status` tool shows when the copy was pulled.
+- It never touches your local database, and the copy holds no API keys.
+- The copy is read-only for boards: Claude can't create boards or save videos there, because the change would never reach the hosted app. Save those in the hosted app. Setting your channel still works and survives the next pull.
+- `YTIQ_PROJECT` can go in `.env`. Other settings: `YTIQ_REPLICA_URL` (or `--replica`), `YTIQ_HOSTED_DB_PATH`, `YTIQ_LITESTREAM`. Design: [docs/specs/2026-11-28-pull-hosted-data.md](./docs/specs/2026-11-28-pull-hosted-data.md).
 
 ## Host it on Google Cloud
 
@@ -75,6 +91,7 @@ Code layout:
 - `ytiq/app.py`: API, scheduler, serves the built UI
 - `ytiq/queries.py`: read queries shared by the API and MCP
 - `ytiq/mcp_server.py`: MCP server (`ytiq mcp`); `ytiq/patterns.py`: title and duration features
+- `ytiq/pull.py`: `ytiq pull`, copies the hosted database here
 - `ytiq/settings.py`: API keys saved from the setup screen
 - `web/`: React + TypeScript + Tailwind + shadcn/ui, built into `ytiq/static/`
 

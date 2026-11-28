@@ -16,6 +16,7 @@ Module roles:
 | `queries.py` | Read queries shared by `app.py` and `mcp_server.py`. No FastAPI. |
 | `mcp_server.py` | MCP server over stdio: tools and prompts for Claude. |
 | `patterns.py` | Pure title and duration features, and win-rate comparisons. |
+| `pull.py` | `ytiq pull`: restores the Cloud Run database's Litestream replica into a local read copy. |
 | `config.py` | Paths and limits, read from env vars at import time. |
 | `settings.py` | API keys, stored in the `settings` table with env var fallback. |
 | `db.py` | SQLite schema, connection setup, transaction helper. |
@@ -31,8 +32,11 @@ Module roles:
 - `main()`: the `ytiq` script (`pyproject.toml` `[project.scripts]`). Flags:
   `--host` (default `127.0.0.1`), `--port` (default `8000`), `--reload`,
   `--no-browser`. Runs `ytiq.app:app` under uvicorn.
-- `ytiq mcp`: runs `mcp_server.run()`, the MCP server over stdio. Prints
-  nothing to stdout, opens no browser, logs to stderr.
+- `ytiq mcp [--hosted]`: runs `mcp_server.run(hosted)`, the MCP server over
+  stdio. Prints nothing to stdout, opens no browser, logs to stderr.
+  `--hosted` reads `config.HOSTED_DB_PATH` instead of `config.DB_PATH`.
+- `ytiq pull [--replica URL]`: runs `pull.pull(pull.replica_url(...))`. Prints
+  one summary line, or exits 1 with the `PullError` message.
 
 ### HTTP routes (`app.py`)
 
@@ -94,7 +98,11 @@ Other public symbols in `app.py`:
 
 ### MCP server (`mcp_server.py`)
 
-- `server`: the `MCPServer`. `run()` serves it over stdio.
+- `server`: the `MCPServer`. `run(hosted=False)` serves it over stdio.
+- `HOSTED`: set by `run`. When true, `db_path()` is `config.HOSTED_DB_PATH`,
+  tools error if that file is missing, and `create_board` and
+  `save_to_board` raise `ToolError` (`refuse_if_hosted`). `status` returns
+  `source`: `{"kind": "local"}` or `{"kind": "hosted", "pulled_at"}`.
 - Tools, read-only: `status`, `search_videos`, `get_video`,
   `view_thumbnails`, `list_channels`, `channel_report`, `find_patterns`,
   `list_boards`, `get_board`. Writes: `create_board`, `save_to_board`,
@@ -103,6 +111,19 @@ Other public symbols in `app.py`:
 - `thumbnail_http`: the `httpx.Client` for thumbnails, swapped in tests.
 - `compact_row(row, my_id)`: the one video shape every tool returns.
 - Full contract: `../docs/specs/2026-11-28-mcp-server.md`.
+
+### Pull (`pull.py`)
+
+- `replica_url(arg)`: `arg`, else `YTIQ_REPLICA_URL`, else
+  `gcs://$YTIQ_PROJECT-ytiq-db/ytiq.db`. Raises `PullError` if none.
+- `pull(replica, out=None, local=None, binary=None)`: restores with
+  `litestream restore -o <out>.partial <replica>` (binary from
+  `YTIQ_LITESTREAM`, default `litestream`), checks and prepares the file,
+  then replaces `out` (default `config.HOSTED_DB_PATH`). Returns `path`,
+  `replica`, `channels`, `videos`, `newest_refresh`, `pulled_at`.
+- `supported(version)`: Litestream v0.3.x or v0.5.7+.
+- `PULLED_AT`: the `settings` row holding when the copy was pulled.
+- Full contract: `../docs/specs/2026-11-28-pull-hosted-data.md`.
 
 ### Patterns (`patterns.py`)
 
@@ -117,6 +138,7 @@ Other public symbols in `app.py`:
 | --- | --- | --- |
 | `DB_PATH` | `YTIQ_DB_PATH` | `~/.ytiq/ytiq.db` |
 | `AVATAR_DIR` | `YTIQ_AVATAR_DIR` | `avatars` next to the database |
+| `HOSTED_DB_PATH` | `YTIQ_HOSTED_DB_PATH` | `hosted.db` next to the database |
 | `STARTUP_SKIP_HOURS` | `YTIQ_STARTUP_SKIP_HOURS` | `1` |
 | `ANALYSIS_MODEL` | `YTIQ_ANALYSIS_MODEL` | `claude-opus-5-5` |
 | `DAILY_QUOTA_LIMIT` | `YTIQ_DAILY_QUOTA` | `9000` |
@@ -239,6 +261,14 @@ Other public symbols in `app.py`:
   `set_my_channel` accepts tracked channels only and never changes
   `tracked`. Every read tool except `status` errors when there are no
   tracked channels (`mcp_server.require_data`).
+- `ytiq pull` never writes `config.DB_PATH`, and refuses when
+  `HOSTED_DB_PATH` is the same file. Any failure (restore, integrity check)
+  removes the partial file and leaves the previous copy as it was. The copy
+  has no API keys (`settings.KEYS` rows are deleted), keeps the previous
+  copy's `my_channel_id` when the hosted one has none and the channel is
+  tracked, and runs `db.init` so its schema matches this version. The old
+  copy's `-wal` and `-shm` files are deleted before the new file replaces it
+  (`pull.pull`).
 - `list_videos` passes `min(limit, 200)`, so `limit` has an upper bound of 200
   and no lower bound. An unknown `sort` falls back to `newest`
   (`queries.video_rows`). Without `channel_id`, only tracked channels are
@@ -260,6 +290,10 @@ Other public symbols in `app.py`:
 - Disk: creates the database folder and SQLite file at `config.DB_PATH`
   (`db.connect`), with WAL files beside it. Writes avatar JPEGs to
   `config.AVATAR_DIR` through a `.tmp` file and rename (`sync.cache_avatar`).
+- `ytiq pull`: runs the `litestream` binary (`version`, then `restore`),
+  which reads the replica (for `gcs://`, with Google application default
+  credentials). Writes `<HOSTED_DB_PATH>.partial`, then renames it over
+  `config.HOSTED_DB_PATH`.
 - Database writes: `channels`, `videos`, `video_snapshots` (`sync`, and
   `app.untrack_channel` for `channels.tracked`), `boards`,
   `board_items`, `video_transcripts`, `video_analyses` (`app`), `settings`
