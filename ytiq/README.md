@@ -13,6 +13,9 @@ Module roles:
 | --- | --- |
 | `__main__.py` | CLI entry point. Starts uvicorn and opens the browser. |
 | `app.py` | FastAPI app, HTTP routes, background refresh, static file serving. |
+| `queries.py` | Read queries shared by `app.py` and `mcp_server.py`. No FastAPI. |
+| `mcp_server.py` | MCP server over stdio: tools and prompts for Claude. |
+| `patterns.py` | Pure title and duration features, and win-rate comparisons. |
 | `config.py` | Paths and limits, read from env vars at import time. |
 | `settings.py` | API keys, stored in the `settings` table with env var fallback. |
 | `db.py` | SQLite schema, connection setup, transaction helper. |
@@ -28,6 +31,8 @@ Module roles:
 - `main()`: the `ytiq` script (`pyproject.toml` `[project.scripts]`). Flags:
   `--host` (default `127.0.0.1`), `--port` (default `8000`), `--reload`,
   `--no-browser`. Runs `ytiq.app:app` under uvicorn.
+- `ytiq mcp`: runs `mcp_server.run()`, the MCP server over stdio. Prints
+  nothing to stdout, opens no browser, logs to stderr.
 
 ### HTTP routes (`app.py`)
 
@@ -69,12 +74,42 @@ Other public symbols in `app.py`:
 - Dependencies, made to be overridden in tests: `get_conn`, `get_yt`,
   `get_transcripts`, `get_analyzer`, `get_key_checks`.
 - Key checks: `check_youtube_key(conn, key, http)`, `check_anthropic_key(key)`.
-- Query helpers: `video_filters`, `video_rows`, `stored_analysis`,
-  `transcript_for`, `settings_out`, `csv_safe`, `youtube_errors`.
-- Constants: `SORTS` (`newest`, `score`, `views`, `rising`), `CSV_COLUMNS`,
-  `CHANNEL_SELECT`, `VIDEO_SELECT`, `STATIC`.
+- Helpers: `transcript_for`, `settings_out`, `csv_safe`, `youtube_errors`,
+  `_board` (404 wrapper over `queries.board`).
+- Constants: `CSV_COLUMNS`, `STATIC`. Imports the query helpers below from
+  `queries`.
 - Request models: `SettingsIn`, `ChannelIn`, `BoardIn`, `BoardPatch`, `ItemIn`,
   `ItemPatch`.
+
+### Shared queries (`queries.py`)
+
+- `CHANNEL_SELECT`, `VIDEO_SELECT`, `SORTS` (`newest`, `score`, `views`,
+  `rising`).
+- `video_filters(days, channel_id, shorts, min_score, q,
+  exclude_channel_id=None, max_score=None)` returns `(where, params)`.
+- `video_rows(conn, where, params, sort, limit, offset)`.
+- `stored_analysis(conn, video_id)`, `video_detail(conn, video_id)`.
+- `board_list(conn)`, `board(conn, board_id)`, `board_items(conn, board_id)`.
+- Missing rows return `None`. Callers raise their own errors.
+
+### MCP server (`mcp_server.py`)
+
+- `server`: the `MCPServer`. `run()` serves it over stdio.
+- Tools, read-only: `status`, `search_videos`, `get_video`,
+  `view_thumbnails`, `list_channels`, `channel_report`, `find_patterns`,
+  `list_boards`, `get_board`. Writes: `create_board`, `save_to_board`,
+  `set_my_channel`.
+- Prompts: `idea_scan`, `title_study`, `review_my_channel`.
+- `thumbnail_http`: the `httpx.Client` for thumbnails, swapped in tests.
+- `compact_row(row, my_id)`: the one video shape every tool returns.
+- Full contract: `../docs/specs/2026-11-28-mcp-server.md`.
+
+### Patterns (`patterns.py`)
+
+- Title flags in `TITLE_FLAGS`, plus `title_length` and `duration_bucket`.
+- `Video(channel_id, title, duration_seconds, win)`.
+- `compare(videos, has)`, `features(videos, long_form)`, `wilson(wins, count)`.
+- Constants: `MIN_COUNT = 10`, `MIN_PER_CHANNEL = 3`.
 
 ### Config (`config.py`)
 
@@ -96,6 +131,9 @@ Other public symbols in `app.py`:
 - `put(conn, name, value)`: upsert and commit. Raises `KeyError` for a name not
   in `KEYS`.
 - `mask(value)`: short preview that hides most of the key.
+- `get_my_channel(conn)`, `set_my_channel(conn, channel_id)`: the creator's
+  own channel, stored as the `my_channel_id` row. Not in `KEYS`, no env
+  fallback. Empty string clears it.
 
 ### Database (`db.py`)
 
@@ -132,6 +170,7 @@ Other public symbols in `app.py`:
 - Avatars: `avatar_path(channel_id)`, `cache_avatar(http, channel_id, url)`.
 - Videos: `store_videos(conn, yt, items)`,
   `velocity(conn, video_id, views, published, at)`,
+  `baseline_median(conn, channel_id, is_short)`,
   `score_channel(conn, channel_id)`, `save_video(conn, yt, text)`.
 - Constants: `BASELINE_MIN_AGE_DAYS = 7`, `BASELINE_SIZE = 30`,
   `SNAPSHOT_MAX_AGE_DAYS = 60`, `SNAPSHOT_MIN_GAP` (1 hour),
@@ -184,8 +223,8 @@ Other public symbols in `app.py`:
 - Outlier score is views divided by the channel median for the same format
   (long or Short). The median uses up to `BASELINE_SIZE` videos that are at
   least `BASELINE_MIN_AGE_DAYS` old, and needs at least 3 of them. Otherwise
-  the score is `NULL` (`sync.score_channel`). `channels.median_views` holds the
-  long-form median only.
+  the score is `NULL` (`sync.baseline_median`, `sync.score_channel`).
+  `channels.median_views` holds the long-form median only.
 - `is_short` is decided once, when a video is first stored. Later refreshes
   keep the stored value (`sync.store_videos`).
 - Live streams and scheduled premieres are not stored (`sync.store_videos`).
@@ -194,10 +233,16 @@ Other public symbols in `app.py`:
 - Untracking a channel keeps its rows, so saved board items survive
   (`app.untrack_channel`). A channel first seen through a saved video is stored
   with `tracked = 0` (`sync.save_video`).
+- The MCP server makes no YouTube, Supadata or Claude calls and spends no
+  quota. Its only network call is thumbnails from `i.ytimg.com`, without
+  redirects. Its only writes are boards, board items and `my_channel_id`.
+  `set_my_channel` accepts tracked channels only and never changes
+  `tracked`. Every read tool except `status` errors when there are no
+  tracked channels (`mcp_server.require_data`).
 - `list_videos` passes `min(limit, 200)`, so `limit` has an upper bound of 200
   and no lower bound. An unknown `sort` falls back to `newest`
-  (`app.video_rows`). Without `channel_id`, only tracked channels are listed
-  (`app.video_filters`).
+  (`queries.video_rows`). Without `channel_id`, only tracked channels are
+  listed (`queries.video_filters`).
 - CSV cells that start with `=`, `+`, `-`, `@`, tab, or carriage return get a
   leading `'` (`app.csv_safe`).
 - `spa` serves a file only when it resolves inside `STATIC`. Paths that start
@@ -230,7 +275,8 @@ Other public symbols in `app.py`:
   (`Analyzer.analyze`) and `models.list` to check a key
   (`app.check_anthropic_key`). This spends Claude tokens.
 - Network, image hosts: downloads the video thumbnail (`Analyzer.thumbnail`)
-  and the channel avatar (`sync.cache_avatar`).
+  and the channel avatar (`sync.cache_avatar`). The MCP server downloads
+  `https://i.ytimg.com/vi/<id>/mqdefault.jpg` (`mcp_server.view_thumbnails`).
 - Threads: `run_refresh` starts a daemon thread. `__main__.main` starts a
   1 second timer that opens the browser, unless `--no-browser` or `--reload`
   is set.

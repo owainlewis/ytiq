@@ -24,6 +24,20 @@ Keys are saved on your computer in `~/.ytiq`, along with your data. Change them 
 
 If you prefer, keys can also go in a `.env` file or environment variables (see `.env.example`). A key saved in the app wins over one in `.env`.
 
+## Use it from Claude (MCP)
+
+ytiq has an MCP server, so Claude Code or Claude Desktop can query your data: find outliers and rising videos, look at thumbnails, compare title patterns in wins against the rest, review your own channel, and save ideas to boards. Add it to Claude Code:
+
+```bash
+claude mcp add ytiq -- uvx --from git+https://github.com/owainlewis/ytiq ytiq mcp
+```
+
+For Claude Desktop, add the same command (`uvx` with args `--from git+https://github.com/owainlewis/ytiq ytiq mcp`) under `mcpServers` in its config.
+
+Then tell Claude which channel is yours ("set my ytiq channel to …") so niche results leave it out. Try the prompts `idea_scan`, `title_study` and `review_my_channel`.
+
+The MCP server reads the **local** database only (`~/.ytiq`, or `YTIQ_DB_PATH`). It cannot see the hosted copy on Cloud Run. It spends no YouTube quota and no API credits, and its data is as fresh as your last refresh in the app. Tools and design: [docs/specs/2026-11-28-mcp-server.md](./docs/specs/2026-11-28-mcp-server.md).
+
 ## Host it on Google Cloud
 
 To run ytiq on Cloud Run behind Google sign-in, see [deploy/README.md](./deploy/README.md).
@@ -59,6 +73,8 @@ Code layout:
 - `ytiq/youtube.py`: API client, URL parsing
 - `ytiq/sync.py`: fetch, store, score, avatar cache
 - `ytiq/app.py`: API, scheduler, serves the built UI
+- `ytiq/queries.py`: read queries shared by the API and MCP
+- `ytiq/mcp_server.py`: MCP server (`ytiq mcp`); `ytiq/patterns.py`: title and duration features
 - `ytiq/settings.py`: API keys saved from the setup screen
 - `web/`: React + TypeScript + Tailwind + shadcn/ui, built into `ytiq/static/`
 
@@ -74,10 +90,11 @@ ytiq is two parts. The backend is a Python package (FastAPI and SQLite) that cal
 
 ### Subdirectories & System Boundaries
 
-- ytiq: [ytiq/README.md](./ytiq/README.md) - The whole backend: CLI, `/api` routes, sync and scoring, settings, SQLite schema, and the YouTube, Supadata and Claude clients.
+- ytiq: [ytiq/README.md](./ytiq/README.md) - The whole backend: CLI, `/api` routes, MCP server, sync and scoring, settings, SQLite schema, and the YouTube, Supadata and Claude clients.
 - deploy: [deploy/README.md](./deploy/README.md) - Cloud Run deploy: container entrypoint, Litestream backup of the SQLite file, Google sign-in (IAP).
 - web: [web/README.md](./web/README.md) - Build setup for the web UI. The source is under [web/src](./web/src/README.md).
 - `tests/`: backend tests. No contract.
+- `docs/specs/`: design specs. No contract.
 - `ytiq/static/`: built UI. Build output, no contract.
 
 ### Global Invariants
