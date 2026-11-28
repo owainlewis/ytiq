@@ -45,5 +45,6 @@ deploy:
 secret name:
     #!/usr/bin/env bash
     set -euo pipefail
+    project="${YTIQ_PROJECT:?set YTIQ_PROJECT first}"
     read -rsp "Paste the value for {{name}}: " value; echo
-    printf %s "$value" | gcloud --project "${YTIQ_PROJECT:?set YTIQ_PROJECT}" secrets versions add "{{name}}" --data-file=-
+    printf %s "$value" | gcloud --project "$project" secrets versions add "{{name}}" --data-file=-
