@@ -50,5 +50,7 @@ secret name:
     #!/usr/bin/env bash
     set -euo pipefail
     project="${YTIQ_PROJECT:?set YTIQ_PROJECT first}"
+    gcloud --project "$project" secrets describe "{{name}}" >/dev/null 2>&1 \
+      || gcloud --project "$project" --quiet secrets create "{{name}}" --replication-policy automatic
     read -rsp "Paste the value for {{name}}: " value; echo
     printf %s "$value" | gcloud --project "$project" secrets versions add "{{name}}" --data-file=-
