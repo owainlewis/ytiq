@@ -11,7 +11,7 @@ import { ScoreBadge } from "@/components/score-badge"
 import { SaveMenu } from "@/components/save-menu"
 import { Sparkline } from "@/components/sparkline"
 import { ChannelAvatar, useOpenVideo } from "@/components/video-card"
-import { useAnalyze, useBoardItem, useUpdateNote, useVideo, type VideoDetail } from "@/lib/api"
+import { useAnalyze, useBoardItem, useStatus, useUpdateNote, useVideo, type VideoDetail } from "@/lib/api"
 import { ago, compact, duration } from "@/lib/format"
 
 /** Video detail, opened from anywhere via the ?v=<id> search param. */
@@ -149,10 +149,14 @@ function Detail({ video }: { video: VideoDetail }) {
 
 function AnalysisSection({ video }: { video: VideoDetail }) {
   const analyze = useAnalyze()
+  // Analyze needs the Supadata and Claude keys. Without them, hide the button
+  // but still show an analysis saved earlier.
+  const canAnalyze = useStatus().data?.analyze_configured ?? false
   const a = video.analysis
   const run = (redo = false) => analyze.mutate({ videoId: video.id, redo })
 
   if (!a) {
+    if (!canAnalyze) return null
     return (
       <section className="flex flex-col items-start gap-2 rounded-xl border border-dashed p-4">
         <h3 className="text-sm font-medium">Analysis</h3>
@@ -171,10 +175,12 @@ function AnalysisSection({ video }: { video: VideoDetail }) {
     <section className="flex flex-col gap-4">
       <div className="flex items-center justify-between gap-2">
         <h3 className="text-sm font-medium">Analysis</h3>
-        <Button size="xs" variant="ghost" onClick={() => run(true)} disabled={analyze.isPending}>
-          {analyze.isPending ? <Loader2 className="animate-spin" /> : <RotateCw />}
-          Redo
-        </Button>
+        {canAnalyze && (
+          <Button size="xs" variant="ghost" onClick={() => run(true)} disabled={analyze.isPending}>
+            {analyze.isPending ? <Loader2 className="animate-spin" /> : <RotateCw />}
+            Redo
+          </Button>
+        )}
       </div>
       <p className="text-sm">{a.summary}</p>
       {!a.has_transcript && (

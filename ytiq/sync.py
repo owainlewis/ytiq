@@ -215,19 +215,25 @@ def velocity(conn: sqlite3.Connection, video_id: str, views: int | None, publish
     return None
 
 
-def score_channel(conn: sqlite3.Connection, channel_id: str) -> None:
+def baseline_median(conn: sqlite3.Connection, channel_id: str, is_short: bool) -> float | None:
+    """Median views of the channel's last BASELINE_SIZE videos of one format that are old enough to judge.
+    None with fewer than 3 such videos."""
     cutoff = ts(now() - timedelta(days=BASELINE_MIN_AGE_DAYS))
+    views = [
+        r["view_count"]
+        for r in conn.execute(
+            """SELECT view_count FROM videos
+               WHERE channel_id = ? AND is_short = ? AND view_count IS NOT NULL AND published_at <= ?
+               ORDER BY published_at DESC LIMIT ?""",
+            (channel_id, int(is_short), cutoff, BASELINE_SIZE),
+        )
+    ]
+    return statistics.median(views) if len(views) >= 3 else None
+
+
+def score_channel(conn: sqlite3.Connection, channel_id: str) -> None:
     for is_short in (0, 1):
-        views = [
-            r["view_count"]
-            for r in conn.execute(
-                """SELECT view_count FROM videos
-                   WHERE channel_id = ? AND is_short = ? AND view_count IS NOT NULL AND published_at <= ?
-                   ORDER BY published_at DESC LIMIT ?""",
-                (channel_id, is_short, cutoff, BASELINE_SIZE),
-            )
-        ]
-        median = statistics.median(views) if len(views) >= 3 else None
+        median = baseline_median(conn, channel_id, bool(is_short))
         if not is_short:
             conn.execute("UPDATE channels SET median_views = ? WHERE id = ?", (round(median) if median else None, channel_id))
         conn.execute(

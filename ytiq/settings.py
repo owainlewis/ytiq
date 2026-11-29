@@ -42,3 +42,22 @@ def put(conn: sqlite3.Connection, name: str, value: str) -> None:
 
 def mask(value: str) -> str:
     return value[:4] + "…" + value[-4:] if len(value) > 12 else "…"
+
+
+# Not an API key, so it lives outside KEYS and never shows in the key list.
+MY_CHANNEL = "my_channel_id"
+
+
+def get_my_channel(conn: sqlite3.Connection) -> str | None:
+    """The creator's own channel id, or None if it isn't set."""
+    row = conn.execute("SELECT value FROM settings WHERE name = ?", (MY_CHANNEL,)).fetchone()
+    return row["value"] if row and row["value"] else None
+
+
+def set_my_channel(conn: sqlite3.Connection, channel_id: str) -> None:
+    """Empty string clears it."""
+    conn.execute(
+        "INSERT INTO settings (name, value) VALUES (?, ?) ON CONFLICT(name) DO UPDATE SET value = excluded.value",
+        (MY_CHANNEL, channel_id.strip()),
+    )
+    conn.commit()
