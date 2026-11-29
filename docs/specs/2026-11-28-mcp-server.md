@@ -1,5 +1,7 @@
 # Spec: ytiq MCP server
 
+> Superseded in part by [2026-11-29-hosted-mcp-and-login.md](./2026-11-29-hosted-mcp-and-login.md): the server now runs over HTTP at `/mcp` inside the app, behind a token, with no stdio command; Analyze is gone; `get_transcript` is new. The tool designs below still hold except where that spec changes them.
+
 Status: revised after EGM review, 2026-11-28
 
 ## Context

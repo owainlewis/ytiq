@@ -11,7 +11,6 @@ import sqlite3
 KEYS = {
     "youtube_api_key": "YOUTUBE_API_KEY",
     "supadata_api_key": "SUPADATA_API_KEY",
-    "anthropic_api_key": "ANTHROPIC_API_KEY",
 }
 
 

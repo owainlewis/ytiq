@@ -3,8 +3,10 @@
 ## Overview
 
 This folder holds the route pages of the ytiq web app. Each file exports one
-React page component. `channels.tsx` also exports `ChannelMenu`. `web/src/App.tsx` imports them and maps each one to a URL
-path with `createBrowserRouter`.
+React page component. `channels.tsx` also exports `ChannelMenu`.
+`web/src/App.tsx` imports them and maps each one to a URL path with
+`createBrowserRouter`. `LoginPage` has no route: `RequireAuth` renders it in
+place of any route while nobody is signed in.
 
 Pages hold layout and local UI state only. They read and change server data
 through the hooks in `web/src/lib/api.ts`. They build their screens from the
@@ -23,10 +25,11 @@ Exported symbols:
 | `ChannelPage` | `channel.tsx` | `/channels/:id` | One channel: stats card and its videos. |
 | `BoardsPage` | `boards.tsx` | `/boards` | Grid of boards with a "New board" dialog. |
 | `BoardPage` | `board.tsx` | `/boards/:id` | One board: saved videos, add by URL, edit, delete. |
-| `SettingsPage` | `settings.tsx` | `/settings` | Fields for the three API keys. |
-| `SetupPage` | `setup.tsx` | `/setup` | First-run setup in three steps. |
+| `SettingsPage` | `settings.tsx` | `/settings` | Sections YouTube (key field), Claude (`McpTokens`) and Transcripts (Supadata key field). |
+| `SetupPage` | `setup.tsx` | `/setup` | First-run setup in two steps. |
+| `LoginPage` | `login.tsx` | none (rendered by `RequireAuth`) | Email and password sign-in. Props: `{ hasUsers: boolean }`. When false, it tells you to run `ytiq user add`. |
 
-All page components take no props.
+All page components except `LoginPage` take no props.
 
 File-local helpers (not exported): `AddByUrl` (`board.tsx`), `BoardCard`
 (`boards.tsx`), `Metric` (`channel.tsx`), `groupByDay` and `PAGE` (`feed.tsx`),
@@ -55,7 +58,11 @@ This folder has no subdirectories.
 ## Invariants
 
 - `SetupPage` is the only page routed outside `Layout` in `App.tsx`. It is not
-  wrapped by `RequireKey` and renders without the sidebar.
+  wrapped by `RequireKey` and renders without the sidebar. It is wrapped by
+  `RequireAuth`, like every route.
+- `LoginPage` and `SetupPage` render inside `FullPage` and `FullPageCard`.
+- `LoginPage` shows the `useLogin` error message under the form. A good
+  sign-in sets `["me"]`, so `RequireAuth` renders the route.
 - `FeedPage` always asks for `sort: "newest"` (`feed.tsx:useVideos` call).
 - `FeedPage` and `OutliersPage` page by 60 (`PAGE`). "Load more" shows only when
   `videos.length >= limit`, and each click adds `PAGE` to `limit`.
@@ -68,14 +75,14 @@ This folder has no subdirectories.
 - `BoardPage` and `ChannelPage` read the `:id` route param and default it to
   `""`. On a query error they render a "not found" state with a link back to
   the list page.
-- `SetupPage` step order is fixed by `STEPS`: Connect YouTube, Turn on Analyze,
-  Add channels. Saving the YouTube key moves to step 1 (`KeyField` `onSaved`).
+- `SetupPage` step order is fixed by `STEPS`: Connect YouTube, Add channels.
+  Saving the YouTube key moves to step 1 (`KeyField` `onSaved`).
   "Open my feed" is disabled while `channels.length === 0`.
 - `ChannelMenu` shows "Stop tracking" only when `channel.tracked` is true.
 - `BoardCard` shows at most 4 cover images (`board.covers.slice(0, 4)`).
 - `AddByUrl` does not submit when the trimmed URL is empty.
-- The key field names are `youtube_api_key`, `supadata_api_key`, and
-  `anthropic_api_key` (`settings.tsx`, `setup.tsx`).
+- The key field names are `youtube_api_key` (`settings.tsx`, `setup.tsx`) and
+  `supadata_api_key` (`settings.tsx`).
 
 ## Side Effects
 
@@ -86,6 +93,7 @@ This folder has no subdirectories.
     `useUntrackChannel` (`DELETE /api/channels/{id}`).
   - `BoardPage`: `useDeleteBoard` (`DELETE /api/boards/{id}`).
   - `AddByUrl` in `board.tsx`: `useBoardItem` (`POST /api/boards/{boardId}/items`).
+  - `LoginPage`: `useLogin` (`POST /api/auth/login`).
 - Navigation with `useNavigate`:
   - `BoardPage` goes to `/boards` after a delete.
   - `BoardsPage` goes to `/boards/{id}` after a board is created.

@@ -1,8 +1,25 @@
 import argparse
-import logging
+import getpass
 import sys
 import threading
 import webbrowser
+
+
+def add_user(email: str) -> None:
+    from ytiq import auth, db
+
+    password = getpass.getpass(f"Password for {email}: ")
+    if getpass.getpass("Again: ") != password:
+        sys.exit("ytiq user add: the passwords don't match.")
+    conn = db.connect()
+    db.init(conn)
+    try:
+        auth.set_user(conn, email, password)
+    except ValueError as e:
+        sys.exit(f"ytiq user add: {e}")
+    finally:
+        conn.close()
+    print(f"Saved the account for {email}. Sign in at the ytiq web app.")
 
 
 def main():
@@ -12,29 +29,14 @@ def main():
     parser.add_argument("--reload", action="store_true")
     parser.add_argument("--no-browser", action="store_true", help="don't open ytiq in your browser on start")
     commands = parser.add_subparsers(dest="command")
-    mcp = commands.add_parser("mcp", help="run the MCP server over stdio, for Claude Code or Claude Desktop")
-    mcp.add_argument("--hosted", action="store_true", help="read the copy of the Cloud Run database made by `ytiq pull`")
-    pull = commands.add_parser("pull", help="copy the Cloud Run database here, for `ytiq mcp --hosted`")
-    pull.add_argument("--replica", help="Litestream replica URL (default: gcs://$YTIQ_PROJECT-ytiq-db/ytiq.db)")
+    user = commands.add_parser("user", help="manage sign-in accounts")
+    user_commands = user.add_subparsers(dest="user_command", required=True)
+    add = user_commands.add_parser("add", help="create an account, or set its password if it exists")
+    add.add_argument("email")
     args = parser.parse_args()
 
-    if args.command == "mcp":
-        # stdout carries the MCP protocol: logs go to stderr, nothing else is printed.
-        logging.basicConfig(stream=sys.stderr, level=logging.WARNING)
-        from ytiq import mcp_server
-
-        mcp_server.run(hosted=args.hosted)
-        return
-
-    if args.command == "pull":
-        from ytiq.pull import PullError, pull, replica_url
-
-        try:
-            s = pull(replica_url(args.replica))
-        except PullError as e:
-            sys.exit(f"ytiq pull: {e}")
-        print(f"Pulled {s['channels']} channels and {s['videos']} videos into {s['path']} "
-              f"(last refreshed {s['newest_refresh'] or 'never'}).")
+    if args.command == "user":
+        add_user(args.email)
         return
 
     import uvicorn

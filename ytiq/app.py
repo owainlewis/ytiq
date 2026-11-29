@@ -7,27 +7,14 @@ from contextlib import asynccontextmanager
 from datetime import timedelta
 from pathlib import Path
 
-import anthropic
 import httpx
-from fastapi import Depends, FastAPI, HTTPException
-from fastapi.responses import FileResponse, PlainTextResponse, Response
+from fastapi import APIRouter, Depends, FastAPI, HTTPException, Request
+from fastapi.responses import FileResponse, JSONResponse, PlainTextResponse, Response
+from mcp.server.transport_security import TransportSecuritySettings
 from pydantic import BaseModel
 
-from ytiq import config, db, settings, sync
-from ytiq.queries import (
-    CHANNEL_SELECT,
-    SORTS,
-    VIDEO_SELECT,
-    board,
-    board_items,
-    board_list,
-    stored_analysis,
-    video_detail,
-    video_filters,
-    video_rows,
-)
-from ytiq.analysis import AnalysisError, Analyzer
-from ytiq.transcripts import TranscriptError, Transcripts
+from ytiq import auth, config, db, mcp_server, settings, sync
+from ytiq.queries import CHANNEL_SELECT, board, board_items, board_list, video_detail, video_filters, video_rows
 from ytiq.youtube import QuotaExceeded, Ref, YouTube, YouTubeError
 
 log = logging.getLogger("ytiq")
@@ -62,21 +49,74 @@ def run_refresh(older_than: timedelta = timedelta(0)) -> bool:
     return True
 
 
+# --- MCP at /mcp ---------------------------------------------------------------
+
+class McpEndpoint:
+    """ASGI middleware: /mcp goes to the MCP server after a bearer token check; everything else to FastAPI.
+    The MCP app is rebuilt in each lifespan, because its session manager can only run once."""
+
+    def __init__(self, app):
+        self.app = app
+
+    async def __call__(self, scope, receive, send):
+        if scope["type"] != "http" or scope["path"] not in ("/mcp", "/mcp/"):
+            return await self.app(scope, receive, send)
+        token = dict(scope["headers"]).get(b"authorization", b"").decode()
+        conn = db.connect()
+        try:
+            user_id = auth.token_user(conn, token.removeprefix("Bearer ").strip() if token.startswith("Bearer ") else None)
+        finally:
+            conn.close()
+        if user_id is None:
+            response = JSONResponse(
+                {"detail": "Send a ytiq token: Authorization: Bearer ytiq_... Create one in ytiq Settings."},
+                status_code=401,
+                headers={"WWW-Authenticate": "Bearer"},
+            )
+            return await response(scope, receive, send)
+        scope = {**scope, "path": "/mcp", "raw_path": b"/mcp"}
+        await scope["app"].state.mcp_app(scope, receive, send)
+
+
+def build_mcp_app():
+    return mcp_server.server.streamable_http_app(
+        streamable_http_path="/mcp",
+        stateless_http=True,
+        json_response=True,
+        # DNS rebinding protection guards unauthenticated local servers. Every request here needs a token.
+        transport_security=TransportSecuritySettings(enable_dns_rebinding_protection=False),
+    )
+
+
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     conn = db.connect()
     db.init(conn)
+    auth.ensure_default_user(conn)
     has_key = bool(settings.get(conn, "youtube_api_key"))
     conn.close()
     # Refresh once on startup. No timer: further refreshes are manual, to save quota.
     # Channels refreshed recently are skipped so restarts (e.g. --reload) cost nothing.
     if app.state.refresh_on_start and has_key:
         run_refresh(older_than=timedelta(hours=config.STARTUP_SKIP_HOURS))
-    yield
+    app.state.mcp_app = build_mcp_app()
+    async with mcp_server.server.session_manager.run():
+        yield
 
 
-app = FastAPI(title="ytiq", lifespan=lifespan)
+# No /docs or /openapi.json: the service is public, and nothing uses them.
+app = FastAPI(title="ytiq", lifespan=lifespan, docs_url=None, redoc_url=None, openapi_url=None)
 app.state.refresh_on_start = True
+app.add_middleware(McpEndpoint)
+
+
+@app.middleware("http")
+async def no_framing(request: Request, call_next):
+    """The app is public, so no other site may frame it to trick a click."""
+    response = await call_next(request)
+    response.headers["X-Frame-Options"] = "DENY"
+    response.headers["Content-Security-Policy"] = "frame-ancestors 'none'"
+    return response
 
 
 def get_conn():
@@ -91,19 +131,6 @@ def get_yt(conn: sqlite3.Connection = Depends(get_conn)) -> YouTube:
     return YouTube(conn)
 
 
-# Shared so HTTP connection pools are reused. Keys are read per request, so a key saved in Settings works at once.
-_transcripts_http = httpx.Client(timeout=60)
-_thumbnail_http = httpx.Client(timeout=10, follow_redirects=True)
-
-
-def get_transcripts(conn: sqlite3.Connection = Depends(get_conn)) -> Transcripts:
-    return Transcripts(api_key=settings.get(conn, "supadata_api_key"), http=_transcripts_http)
-
-
-def get_analyzer(conn: sqlite3.Connection = Depends(get_conn)) -> Analyzer:
-    return Analyzer(api_key=settings.get(conn, "anthropic_api_key"), http=_thumbnail_http)
-
-
 def youtube_errors(fn):
     try:
         return fn()
@@ -113,12 +140,94 @@ def youtube_errors(fn):
         raise HTTPException(400, str(e))
 
 
+# --- Sign-in -----------------------------------------------------------------
+
+SESSION_COOKIE = "ytiq_session"
+login_limiter = auth.LoginLimiter()
+
+
+def current_user(request: Request, conn: sqlite3.Connection = Depends(get_conn)) -> sqlite3.Row:
+    user = auth.session_user(conn, request.cookies.get(SESSION_COOKIE))
+    if user is None:
+        raise HTTPException(401, "Sign in to ytiq.")
+    return user
+
+
+# Every route on `api` needs a signed-in user. Sign-in routes are on `app` itself.
+api = APIRouter(prefix="/api", dependencies=[Depends(current_user)])
+
+
+class LoginIn(BaseModel):
+    email: str
+    password: str
+
+
+def is_https(request: Request) -> bool:
+    return request.url.scheme == "https" or request.headers.get("x-forwarded-proto") == "https"
+
+
+@app.post("/api/auth/login")
+def login(body: LoginIn, request: Request, response: Response, conn: sqlite3.Connection = Depends(get_conn)):
+    if not login_limiter.try_attempt(body.email):
+        raise HTTPException(429, "Too many failed sign-ins. Wait 15 minutes and try again.")
+    user_id = auth.check_login(conn, body.email, body.password)
+    if user_id is None:
+        raise HTTPException(401, "That email and password don't match.")
+    login_limiter.succeeded(body.email)
+    response.set_cookie(
+        SESSION_COOKIE,
+        auth.create_session(conn, user_id),
+        max_age=auth.SESSION_DAYS * 86400,
+        httponly=True,
+        samesite="lax",
+        secure=is_https(request),
+    )
+    return {"email": conn.execute("SELECT email FROM users WHERE id = ?", (user_id,)).fetchone()["email"]}
+
+
+@app.post("/api/auth/logout", status_code=204)
+def logout(request: Request, response: Response, conn: sqlite3.Connection = Depends(get_conn)):
+    auth.end_session(conn, request.cookies.get(SESSION_COOKIE))
+    response.delete_cookie(SESSION_COOKIE)
+
+
+@app.get("/api/auth/me")
+def me(request: Request, conn: sqlite3.Connection = Depends(get_conn)):
+    user = auth.session_user(conn, request.cookies.get(SESSION_COOKIE))
+    if user is None:
+        # has_users tells a fresh install to make an account first.
+        return JSONResponse({"detail": "Sign in to ytiq.", "has_users": auth.has_users(conn)}, status_code=401)
+    return {"email": user["email"]}
+
+
+# --- MCP tokens --------------------------------------------------------------
+
+class TokenIn(BaseModel):
+    name: str = "Claude"
+
+
+@api.get("/tokens")
+def list_tokens(user=Depends(current_user), conn: sqlite3.Connection = Depends(get_conn)):
+    return auth.list_tokens(conn, user["id"])
+
+
+@api.post("/tokens", status_code=201)
+def create_token(body: TokenIn, user=Depends(current_user), conn: sqlite3.Connection = Depends(get_conn)):
+    """The full token is in this answer only."""
+    return auth.create_token(conn, user["id"], body.name)
+
+
+@api.delete("/tokens/{token_id}", status_code=204)
+def delete_token(token_id: int, user=Depends(current_user), conn: sqlite3.Connection = Depends(get_conn)):
+    if not auth.delete_token(conn, user["id"], token_id):
+        raise HTTPException(404, "Token not found")
+
+
 # --- Settings ----------------------------------------------------------------
 
 class SettingsIn(BaseModel):
     youtube_api_key: str | None = None
     supadata_api_key: str | None = None
-    anthropic_api_key: str | None = None
 
 
 def settings_out(conn: sqlite3.Connection) -> dict:
@@ -152,26 +261,17 @@ def check_youtube_key(conn: sqlite3.Connection, key: str, http: httpx.Client | N
         raise HTTPException(502, "Could not reach YouTube. Check your internet connection.")
 
 
-def check_anthropic_key(key: str) -> None:
-    try:
-        anthropic.Anthropic(api_key=key, max_retries=0, timeout=15).models.list(limit=1)
-    except anthropic.AuthenticationError:
-        raise HTTPException(400, "That Claude key isn't valid. Copy it again from console.anthropic.com > API keys.")
-    except anthropic.APIError as e:
-        raise HTTPException(502, f"Could not check the Claude key: {e}")
-
-
 def get_key_checks():
     """Swapped out in tests so no real calls are made."""
-    return {"youtube_api_key": check_youtube_key, "anthropic_api_key": lambda conn, key: check_anthropic_key(key)}
+    return {"youtube_api_key": check_youtube_key}
 
 
-@app.get("/api/settings")
+@api.get("/settings")
 def get_settings(conn: sqlite3.Connection = Depends(get_conn)):
     return settings_out(conn)
 
 
-@app.put("/api/settings")
+@api.put("/settings")
 def put_settings(body: SettingsIn, conn: sqlite3.Connection = Depends(get_conn), checks: dict = Depends(get_key_checks)):
     """Save keys. Each one is checked before it's saved. An empty string clears a key."""
     changes = {k: v.strip() for k, v in body.model_dump().items() if v is not None}
@@ -185,7 +285,7 @@ def put_settings(body: SettingsIn, conn: sqlite3.Connection = Depends(get_conn),
 
 # --- Status ------------------------------------------------------------------
 
-@app.get("/api/status")
+@api.get("/status")
 def status(conn: sqlite3.Connection = Depends(get_conn), yt: YouTube = Depends(get_yt)):
     counts = conn.execute(
         """SELECT (SELECT COUNT(*) FROM channels WHERE tracked = 1) AS channels,
@@ -194,7 +294,7 @@ def status(conn: sqlite3.Connection = Depends(get_conn), yt: YouTube = Depends(g
     ).fetchone()
     return {
         "api_key_configured": bool(settings.get(conn, "youtube_api_key")),
-        "analyze_configured": bool(settings.get(conn, "supadata_api_key") and settings.get(conn, "anthropic_api_key")),
+        "transcripts_configured": bool(settings.get(conn, "supadata_api_key")),
         "quota_used": yt.quota_used(),
         "quota_limit": config.DAILY_QUOTA_LIMIT,
         **dict(counts),
@@ -202,7 +302,7 @@ def status(conn: sqlite3.Connection = Depends(get_conn), yt: YouTube = Depends(g
     }
 
 
-@app.post("/api/refresh")
+@api.post("/refresh")
 def refresh_all():
     started = run_refresh()
     return {"started": started, **refresh_state}
@@ -214,13 +314,13 @@ class ChannelIn(BaseModel):
     input: str
 
 
-@app.get("/api/channels")
+@api.get("/channels")
 def list_channels(conn: sqlite3.Connection = Depends(get_conn)):
     rows = conn.execute(CHANNEL_SELECT + " WHERE c.tracked = 1 ORDER BY c.title COLLATE NOCASE").fetchall()
     return [dict(r) for r in rows]
 
 
-@app.get("/api/channels/{channel_id}")
+@api.get("/channels/{channel_id}")
 def get_channel(channel_id: str, conn: sqlite3.Connection = Depends(get_conn)):
     row = conn.execute(CHANNEL_SELECT + " WHERE c.id = ?", (channel_id,)).fetchone()
     if not row:
@@ -231,7 +331,7 @@ def get_channel(channel_id: str, conn: sqlite3.Connection = Depends(get_conn)):
 _avatar_http = httpx.Client(timeout=10)
 
 
-@app.get("/api/channels/{channel_id}/avatar", include_in_schema=False)
+@api.get("/channels/{channel_id}/avatar", include_in_schema=False)
 def channel_avatar(channel_id: str, conn: sqlite3.Connection = Depends(get_conn)):
     path = sync.avatar_path(channel_id)
     if not path.is_file():
@@ -241,19 +341,19 @@ def channel_avatar(channel_id: str, conn: sqlite3.Connection = Depends(get_conn)
     return FileResponse(path, media_type="image/jpeg", headers={"Cache-Control": "public, max-age=3600"})
 
 
-@app.post("/api/channels", status_code=201)
+@api.post("/channels", status_code=201)
 def add_channel(body: ChannelIn, conn: sqlite3.Connection = Depends(get_conn), yt: YouTube = Depends(get_yt)):
     channel_id = youtube_errors(lambda: sync.add_channel(conn, yt, body.input))
     return dict(conn.execute("SELECT * FROM channels WHERE id = ?", (channel_id,)).fetchone())
 
 
-@app.post("/api/channels/{channel_id}/refresh")
+@api.post("/channels/{channel_id}/refresh")
 def refresh_channel(channel_id: str, conn: sqlite3.Connection = Depends(get_conn), yt: YouTube = Depends(get_yt)):
     count = youtube_errors(lambda: sync.refresh_channel(conn, yt, channel_id))
     return {"videos": count}
 
 
-@app.delete("/api/channels/{channel_id}", status_code=204)
+@api.delete("/channels/{channel_id}", status_code=204)
 def untrack_channel(channel_id: str, conn: sqlite3.Connection = Depends(get_conn)):
     # Keep the rows so saved board items survive; just stop tracking.
     with db.transaction(conn):
@@ -262,7 +362,7 @@ def untrack_channel(channel_id: str, conn: sqlite3.Connection = Depends(get_conn
 
 # --- Videos ------------------------------------------------------------------
 
-@app.get("/api/videos")
+@api.get("/videos")
 def list_videos(
     sort: str = "newest",
     days: int | None = None,
@@ -302,7 +402,7 @@ def csv_safe(value):
     return value
 
 
-@app.get("/api/videos.csv")
+@api.get("/videos.csv")
 def export_videos(
     sort: str = "newest",
     days: int | None = None,
@@ -329,67 +429,12 @@ def export_videos(
     return Response(out.getvalue(), media_type="text/csv", headers={"Content-Disposition": f'attachment; filename="{filename}"'})
 
 
-@app.get("/api/videos/{video_id}")
+@api.get("/videos/{video_id}")
 def get_video(video_id: str, conn: sqlite3.Connection = Depends(get_conn)):
     video = video_detail(conn, video_id)
     if video is None:
         raise HTTPException(404, "Video not found")
     return video
-
-
-# --- Analysis ----------------------------------------------------------------
-
-def transcript_for(conn: sqlite3.Connection, transcripts: Transcripts, video_id: str) -> str | None:
-    """The stored transcript, or fetch and store it. Each video's transcript is paid for once."""
-    row = conn.execute("SELECT content FROM video_transcripts WHERE video_id = ?", (video_id,)).fetchone()
-    if row:
-        return row["content"]
-    content = transcripts.get(video_id)
-    with db.transaction(conn):
-        conn.execute(
-            "INSERT OR REPLACE INTO video_transcripts (video_id, content, fetched_at) VALUES (?, ?, ?)",
-            (video_id, content, sync.ts(sync.now())),
-        )
-    return content
-
-
-# One analysis per video at a time, so a double click or a second tab doesn't pay twice.
-_analysis_locks: dict[str, threading.Lock] = {}
-_analysis_locks_guard = threading.Lock()
-
-
-@app.post("/api/videos/{video_id}/analysis")
-def analyze_video(
-    video_id: str,
-    redo: bool = False,
-    conn: sqlite3.Connection = Depends(get_conn),
-    transcripts: Transcripts = Depends(get_transcripts),
-    analyzer: Analyzer = Depends(get_analyzer),
-):
-    """Fetch the transcript and have Claude study the video. Stored, so each video costs once unless redone."""
-    with _analysis_locks_guard:
-        lock = _analysis_locks.setdefault(video_id, threading.Lock())
-    with lock:
-        if not redo and (existing := stored_analysis(conn, video_id)):
-            return existing
-        rows = video_rows(conn, ["v.id = ?"], [video_id], "newest", 1, 0)
-        if not rows:
-            raise HTTPException(404, "Video not found")
-        video = rows[0]
-        video["description"] = conn.execute("SELECT description FROM videos WHERE id = ?", (video_id,)).fetchone()[0]
-        try:
-            analyzer.check()
-            transcript = transcript_for(conn, transcripts, video_id)
-            result = analyzer.analyze(video, transcript)
-        except (TranscriptError, AnalysisError) as e:
-            raise HTTPException(502, str(e))
-        with db.transaction(conn):
-            conn.execute(
-                "INSERT INTO video_analyses (video_id, analysis, model, created_at) VALUES (?, ?, ?, ?) "
-                "ON CONFLICT(video_id) DO UPDATE SET analysis = excluded.analysis, model = excluded.model, created_at = excluded.created_at",
-                (video_id, result.model_dump_json(), analyzer.model, sync.ts(sync.now())),
-            )
-        return stored_analysis(conn, video_id)
 
 
 # --- Boards ------------------------------------------------------------------
@@ -413,12 +458,12 @@ class ItemPatch(BaseModel):
     note: str
 
 
-@app.get("/api/boards")
+@api.get("/boards")
 def list_boards(conn: sqlite3.Connection = Depends(get_conn)):
     return board_list(conn)
 
 
-@app.post("/api/boards", status_code=201)
+@api.post("/boards", status_code=201)
 def create_board(body: BoardIn, conn: sqlite3.Connection = Depends(get_conn)):
     name = body.name.strip()
     if not name:
@@ -438,14 +483,14 @@ def _board(conn, board_id: int) -> dict:
     return row
 
 
-@app.get("/api/boards/{board_id}")
+@api.get("/boards/{board_id}")
 def get_board(board_id: int, conn: sqlite3.Connection = Depends(get_conn)):
     found = _board(conn, board_id)
     found["items"] = board_items(conn, board_id)
     return found
 
 
-@app.patch("/api/boards/{board_id}")
+@api.patch("/boards/{board_id}")
 def update_board(board_id: int, body: BoardPatch, conn: sqlite3.Connection = Depends(get_conn)):
     _board(conn, board_id)
     try:
@@ -459,13 +504,13 @@ def update_board(board_id: int, body: BoardPatch, conn: sqlite3.Connection = Dep
     return _board(conn, board_id)
 
 
-@app.delete("/api/boards/{board_id}", status_code=204)
+@api.delete("/boards/{board_id}", status_code=204)
 def delete_board(board_id: int, conn: sqlite3.Connection = Depends(get_conn)):
     with db.transaction(conn):
         conn.execute("DELETE FROM boards WHERE id = ?", (board_id,))
 
 
-@app.post("/api/boards/{board_id}/items", status_code=201)
+@api.post("/boards/{board_id}/items", status_code=201)
 def add_item(board_id: int, body: ItemIn, conn: sqlite3.Connection = Depends(get_conn), yt: YouTube = Depends(get_yt)):
     _board(conn, board_id)
     video_id = youtube_errors(lambda: sync.save_video(conn, yt, body.video))
@@ -478,7 +523,7 @@ def add_item(board_id: int, body: ItemIn, conn: sqlite3.Connection = Depends(get
     return {"board_id": board_id, "video_id": video_id}
 
 
-@app.patch("/api/boards/{board_id}/items/{video_id}")
+@api.patch("/boards/{board_id}/items/{video_id}")
 def update_item(board_id: int, video_id: str, body: ItemPatch, conn: sqlite3.Connection = Depends(get_conn)):
     with db.transaction(conn):
         cur = conn.execute("UPDATE board_items SET note = ? WHERE board_id = ? AND video_id = ?", (body.note, board_id, video_id))
@@ -487,11 +532,13 @@ def update_item(board_id: int, video_id: str, body: ItemPatch, conn: sqlite3.Con
     return {"ok": True}
 
 
-@app.delete("/api/boards/{board_id}/items/{video_id}", status_code=204)
+@api.delete("/boards/{board_id}/items/{video_id}", status_code=204)
 def remove_item(board_id: int, video_id: str, conn: sqlite3.Connection = Depends(get_conn)):
     with db.transaction(conn):
         conn.execute("DELETE FROM board_items WHERE board_id = ? AND video_id = ?", (board_id, video_id))
 
+
+app.include_router(api)
 
 STATIC = Path(__file__).parent / "static"
 

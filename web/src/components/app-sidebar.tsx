@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from "react"
 import { useQueryClient } from "@tanstack/react-query"
-import { Flame, LayoutGrid, Monitor, Moon, Plus, RefreshCw, Rss, Settings, Sun, Users } from "lucide-react"
+import { Flame, LayoutGrid, LogOut, Monitor, Moon, Plus, RefreshCw, Rss, Settings, Sun, Users } from "lucide-react"
 import { NavLink, useLocation, useNavigate } from "react-router"
 import { toast } from "sonner"
 
@@ -21,7 +21,7 @@ import {
 import { Button } from "@/components/ui/button"
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip"
 import { NewBoardDialog } from "@/components/new-board-dialog"
-import { useBoards, useChannels, useRefreshAll, useStatus } from "@/lib/api"
+import { useBoards, useChannels, useLogout, useMe, useRefreshAll, useStatus } from "@/lib/api"
 import { ago } from "@/lib/format"
 import { setTheme, useTheme, type Theme } from "@/lib/theme"
 
@@ -120,6 +120,7 @@ export function AppSidebar() {
             </NavLink>
           </Button>
         </div>
+        <Account />
       </SidebarFooter>
 
       <NewBoardDialog open={newBoard} onOpenChange={setNewBoard} onCreated={(b) => navigate(`/boards/${b.id}`)} />
@@ -182,6 +183,27 @@ function SyncStatus() {
         <TooltipContent side="right" className="max-w-56">
           YouTube allows 10,000 units a day, reset at midnight Pacific. Each channel refresh costs about 3.
         </TooltipContent>
+      </Tooltip>
+    </div>
+  )
+}
+
+function Account() {
+  const { data } = useMe()
+  const logout = useLogout()
+  if (!data || "signedOut" in data) return null
+  return (
+    <div className="flex items-center justify-between gap-2 px-1 text-xs">
+      <span className="min-w-0 truncate text-muted-foreground" title={data.email}>
+        {data.email}
+      </span>
+      <Tooltip>
+        <TooltipTrigger asChild>
+          <Button size="icon-xs" variant="ghost" aria-label="Sign out" disabled={logout.isPending} onClick={() => logout.mutate()}>
+            <LogOut />
+          </Button>
+        </TooltipTrigger>
+        <TooltipContent>Sign out</TooltipContent>
       </Tooltip>
     </div>
   )

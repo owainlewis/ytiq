@@ -1,6 +1,7 @@
 import { Label } from "@/components/ui/label"
 import { KeyField } from "@/components/key-field"
-import { ClaudeKeyGuide, SupadataKeyGuide, YouTubeKeyGuide } from "@/components/key-guides"
+import { SupadataKeyGuide, YouTubeKeyGuide } from "@/components/key-guides"
+import { McpTokens } from "@/components/mcp-tokens"
 import { PageBody, PageHeader, SectionLabel } from "@/components/page"
 import { useSettings } from "@/lib/api"
 
@@ -9,7 +10,7 @@ export function SettingsPage() {
 
   return (
     <>
-      <PageHeader title="Settings" description="Your API keys. They're stored on this computer only." />
+      <PageHeader title="Settings" description="API keys and Claude connections. Keys are stored in ytiq's database." />
       <PageBody className="flex max-w-xl flex-col gap-10">
         <section className="flex flex-col gap-3">
           <SectionLabel>YouTube</SectionLabel>
@@ -23,18 +24,20 @@ export function SettingsPage() {
           </details>
         </section>
 
-        <section className="flex flex-col gap-5">
-          <SectionLabel>Analyze</SectionLabel>
-          <div className="flex flex-col gap-2">
-            <Label>Supadata key</Label>
-            <SupadataKeyGuide />
-            <KeyField name="supadata_api_key" state={settings?.supadata_api_key} placeholder="sd_…" />
-          </div>
-          <div className="flex flex-col gap-2">
-            <Label>Claude API key</Label>
-            <ClaudeKeyGuide />
-            <KeyField name="anthropic_api_key" state={settings?.anthropic_api_key} placeholder="sk-ant-…" />
-          </div>
+        <section className="flex flex-col gap-3">
+          <SectionLabel>Claude</SectionLabel>
+          <p className="text-sm text-muted-foreground">
+            Claude reads ytiq over MCP: outliers, title patterns, thumbnails and boards. Make a token for each computer you use
+            Claude on.
+          </p>
+          <McpTokens />
+        </section>
+
+        <section className="flex flex-col gap-2">
+          <SectionLabel>Transcripts</SectionLabel>
+          <Label>Supadata key</Label>
+          <SupadataKeyGuide />
+          <KeyField name="supadata_api_key" state={settings?.supadata_api_key} placeholder="sd_…" />
         </section>
       </PageBody>
     </>

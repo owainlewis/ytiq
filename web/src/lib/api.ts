@@ -1,4 +1,4 @@
-import { keepPreviousData, useMutation, useQuery, useQueryClient } from "@tanstack/react-query"
+import { keepPreviousData, useMutation, useQuery, useQueryClient, type QueryClient } from "@tanstack/react-query"
 import { toast } from "sonner"
 
 export type Video = {
@@ -28,19 +28,6 @@ export type VideoDetail = Video & {
   description: string
   snapshots: { taken_at: string; view_count: number }[]
   boards: { id: number; name: string; note: string }[]
-  analysis: Analysis | null
-}
-
-export type Analysis = {
-  summary: string
-  topic: string
-  angle: string
-  format: string
-  main_points: string[]
-  hook: { spoken: string | null; visual: string; why_it_works: string }
-  has_transcript: boolean
-  model: string
-  created_at: string
 }
 
 export type Channel = {
@@ -72,7 +59,7 @@ export type BoardDetail = Board & { items: Video[] }
 
 export type Status = {
   api_key_configured: boolean
-  analyze_configured: boolean
+  transcripts_configured: boolean
   quota_used: number
   quota_limit: number
   channels: number
@@ -83,11 +70,18 @@ export type Status = {
   last_result: { refreshed: number; errors: string[] } | null
 }
 
-export type KeyName = "youtube_api_key" | "supadata_api_key" | "anthropic_api_key"
+export type KeyName = "youtube_api_key" | "supadata_api_key"
 
 export type KeyState = { set: boolean; preview: string | null; source: "app" | "env" | null }
 
 export type Settings = Record<KeyName, KeyState>
+
+export type Me = { email: string }
+
+export type ApiToken = { id: number; name: string; prefix: string; created_at: string; last_used_at: string | null }
+
+/** Only the answer to creating a token holds the full value. */
+export type NewApiToken = ApiToken & { token: string }
 
 export type VideoQuery = {
   sort?: string
@@ -99,6 +93,24 @@ export type VideoQuery = {
   limit?: number
 }
 
+/** An API error, with the HTTP status and the body, so callers can tell "signed out" from a real failure. */
+export class ApiError extends Error {
+  readonly status: number
+  readonly body: Record<string, unknown>
+
+  constructor(message: string, status: number, body: Record<string, unknown>) {
+    super(message)
+    this.status = status
+    this.body = body
+  }
+}
+
+// Set by App: called when any request comes back 401, so the app drops back to the login page.
+let onSignedOut = () => {}
+export const setOnSignedOut = (fn: () => void) => {
+  onSignedOut = fn
+}
+
 async function request<T>(path: string, init?: RequestInit & { json?: unknown }): Promise<T> {
   const res = await fetch("/api" + path, {
     ...init,
@@ -106,13 +118,14 @@ async function request<T>(path: string, init?: RequestInit & { json?: unknown })
     body: init?.json !== undefined ? JSON.stringify(init.json) : undefined,
   })
   if (!res.ok) {
-    let message = res.statusText
+    let body: Record<string, unknown> = {}
     try {
-      message = (await res.json()).detail ?? message
+      body = await res.json()
     } catch {
       /* not JSON */
     }
-    throw new Error(message)
+    if (res.status === 401 && path !== "/auth/me" && path !== "/auth/login") onSignedOut()
+    throw new ApiError(typeof body.detail === "string" ? body.detail : res.statusText, res.status, body)
   }
   return (res.status === 204 ? null : await res.json()) as T
 }
@@ -130,6 +143,23 @@ function qs(q: VideoQuery) {
 export const videosCsvUrl = ({ limit: _, ...q }: VideoQuery) => `/api/videos.csv?${qs(q)}`
 
 // ---- Queries ------------------------------------------------------------------
+
+/** Who is signed in. A 401 is an answer here, not an error: it means show the login page. */
+export const useMe = () =>
+  useQuery({
+    queryKey: ["me"],
+    queryFn: async () => {
+      try {
+        return await request<Me>("/auth/me")
+      } catch (e) {
+        if (e instanceof ApiError && e.status === 401) return { signedOut: true as const, hasUsers: e.body.has_users !== false }
+        throw e
+      }
+    },
+    staleTime: Infinity,
+  })
+
+export const useTokens = () => useQuery({ queryKey: ["tokens"], queryFn: () => request<ApiToken[]>("/tokens") })
 
 export const useStatus = () =>
   useQuery({
@@ -162,6 +192,53 @@ export const useSettings = () => useQuery({ queryKey: ["settings"], queryFn: () 
 
 // ---- Mutations ----------------------------------------------------------------
 
+const onError = (e: Error) => toast.error(e.message)
+
+/** Drop another account's cached data. Keeps the `me` query itself, so the login gate stays subscribed to it. */
+function forgetEverythingBut(qc: QueryClient, key: string) {
+  qc.removeQueries({ predicate: (q) => q.queryKey[0] !== key })
+}
+
+export function useLogin() {
+  const qc = useQueryClient()
+  return useMutation({
+    mutationFn: (body: { email: string; password: string }) => request<Me>("/auth/login", { method: "POST", json: body }),
+    onSuccess: (me) => {
+      forgetEverythingBut(qc, "me")
+      qc.setQueryData(["me"], me)
+    },
+  })
+}
+
+export function useLogout() {
+  const qc = useQueryClient()
+  return useMutation({
+    mutationFn: () => request<null>("/auth/logout", { method: "POST" }),
+    onSettled: () => {
+      forgetEverythingBut(qc, "me")
+      qc.setQueryData(["me"], { signedOut: true, hasUsers: true })
+    },
+  })
+}
+
+export function useCreateToken() {
+  const qc = useQueryClient()
+  return useMutation({
+    mutationFn: (name: string) => request<NewApiToken>("/tokens", { method: "POST", json: { name } }),
+    onSuccess: () => qc.invalidateQueries({ queryKey: ["tokens"] }),
+    onError,
+  })
+}
+
+export function useDeleteToken() {
+  const qc = useQueryClient()
+  return useMutation({
+    mutationFn: (id: number) => request<null>(`/tokens/${id}`, { method: "DELETE" }),
+    onSuccess: () => qc.invalidateQueries({ queryKey: ["tokens"] }),
+    onError,
+  })
+}
+
 /** Save keys. The server checks each one first and answers with a plain-words fix if it fails. */
 export function useSaveSettings() {
   const qc = useQueryClient()
@@ -174,7 +251,6 @@ export function useSaveSettings() {
   })
 }
 
-const onError = (e: Error) => toast.error(e.message)
 
 export function useAddChannel() {
   const qc = useQueryClient()
@@ -254,18 +330,6 @@ export function useBoardItem() {
         ? request<null>(`/boards/${boardId}/items/${video}`, { method: "DELETE" })
         : request<{ video_id: string }>(`/boards/${boardId}/items`, { method: "POST", json: { video } }),
     onSuccess: () => qc.invalidateQueries(),
-    onError,
-  })
-}
-
-/** Transcript + Claude analysis. Takes a while: up to a minute, longer for videos over 20 minutes. */
-export function useAnalyze() {
-  const qc = useQueryClient()
-  return useMutation({
-    mutationFn: ({ videoId, redo }: { videoId: string; redo?: boolean }) =>
-      request<Analysis>(`/videos/${videoId}/analysis${redo ? "?redo=true" : ""}`, { method: "POST" }),
-    onSuccess: (analysis, v) =>
-      qc.setQueryData<VideoDetail>(["video", v.videoId], (old) => (old ? { ...old, analysis } : old)),
     onError,
   })
 }

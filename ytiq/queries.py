@@ -81,17 +81,6 @@ def video_filters(
     return where, params
 
 
-def stored_analysis(conn: sqlite3.Connection, video_id: str) -> dict | None:
-    row = conn.execute(
-        "SELECT a.analysis, t.content IS NOT NULL AS has_transcript, a.model, a.created_at "
-        "FROM video_analyses a LEFT JOIN video_transcripts t ON t.video_id = a.video_id WHERE a.video_id = ?",
-        (video_id,),
-    ).fetchone()
-    if not row:
-        return None
-    return {**json.loads(row["analysis"]), "has_transcript": bool(row["has_transcript"]), "model": row["model"], "created_at": row["created_at"]}
-
-
 def video_detail(conn: sqlite3.Connection, video_id: str) -> dict | None:
     rows = video_rows(conn, ["v.id = ?"], [video_id], "newest", 1, 0)
     if not rows:
@@ -111,7 +100,6 @@ def video_detail(conn: sqlite3.Connection, video_id: str) -> dict | None:
             (video_id,),
         )
     ]
-    video["analysis"] = stored_analysis(conn, video_id)
     return video
 
 

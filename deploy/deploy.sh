@@ -1,27 +1,28 @@
 #!/usr/bin/env bash
-# Set up (first run) and deploy ytiq to Cloud Run behind Google sign-in (IAP).
+# Set up (first run) and deploy ytiq to Cloud Run as a public service with its own sign-in.
 # Safe to run again: each step skips what already exists.
 #
-#   YTIQ_PROJECT=my-project YTIQ_IAP_MEMBER=user:me@example.com deploy/deploy.sh
+#   YTIQ_PROJECT=my-project YTIQ_ADMIN_EMAIL=me@example.com deploy/deploy.sh
 #
-# YTIQ_IAP_MEMBER is who may sign in: user:<email>, group:<email> or domain:<domain>.
+# YTIQ_ADMIN_EMAIL is the default account. Its password is the admin-password secret:
+# set it first with `just secret admin-password`.
 set -euo pipefail
 
 PROJECT="${YTIQ_PROJECT:?set YTIQ_PROJECT}"
-MEMBER="${YTIQ_IAP_MEMBER:?set YTIQ_IAP_MEMBER, e.g. user:me@example.com}"
+ADMIN_EMAIL="${YTIQ_ADMIN_EMAIL:?set YTIQ_ADMIN_EMAIL, the email you sign in with}"
 REGION="${YTIQ_REGION:-europe-west2}"
 SERVICE=ytiq
 BUCKET="${PROJECT}-ytiq-db"
 SA="ytiq-run@${PROJECT}.iam.gserviceaccount.com"
 BUILD_SA="ytiq-build@${PROJECT}.iam.gserviceaccount.com"
 # Secret name -> environment variable ytiq reads.
-SECRETS=(youtube-api-key:YOUTUBE_API_KEY supadata-api-key:SUPADATA_API_KEY anthropic-api-key:ANTHROPIC_API_KEY)
+SECRETS=(youtube-api-key:YOUTUBE_API_KEY supadata-api-key:SUPADATA_API_KEY admin-password:YTIQ_ADMIN_PASSWORD)
 
 g() { gcloud --project "$PROJECT" --quiet "$@"; }
 
 echo "==> Enabling APIs"
 g services enable run.googleapis.com cloudbuild.googleapis.com artifactregistry.googleapis.com \
-  secretmanager.googleapis.com iap.googleapis.com storage.googleapis.com \
+  secretmanager.googleapis.com storage.googleapis.com \
   cloudresourcemanager.googleapis.com
 
 echo "==> Service accounts"
@@ -50,8 +51,17 @@ for pair in "${SECRETS[@]}"; do
   if [[ -n "$(g secrets versions list "$name" --filter state:ENABLED --limit 1 --format 'value(name)')" ]]; then
     secret_flags+=("$env=$name:latest")
     echo "    $name: set"
+    # ytiq refuses to start with a shorter password, which would fail the deploy after the build.
+    if [[ "$name" == admin-password ]] && (( $(g secrets versions access latest --secret "$name" | wc -c) < 12 )); then
+      echo "admin-password is shorter than 12 characters. Set a longer one: just secret admin-password" >&2
+      exit 1
+    fi
   else
     echo "    $name: empty (skipped)"
+    if [[ "$name" == admin-password ]]; then
+      echo "The app is public, so it needs a password first. Run: just secret admin-password" >&2
+      exit 1
+    fi
   fi
 done
 
@@ -59,28 +69,22 @@ echo "==> Deploying (Cloud Build builds the Dockerfile)"
 args=(
   --source . --region "$REGION" --service-account "$SA"
   --build-service-account "projects/$PROJECT/serviceAccounts/$BUILD_SA"
-  --no-allow-unauthenticated --iap
+  # Public: ytiq checks a session cookie on /api and a bearer token on /mcp.
+  # --no-invoker-iam-check rather than --allow-unauthenticated: it needs no allUsers
+  # binding, which orgs with domain-restricted sharing refuse.
+  --no-invoker-iam-check --no-iap
   # One instance only: SQLite has one writer. Scale to zero when idle.
   --min-instances 0 --max-instances 1
   # Keep CPU on between requests so a refresh can finish in the background.
   --no-cpu-throttling
   --cpu 1 --memory 512Mi --execution-environment gen2
-  --set-env-vars "LITESTREAM_REPLICA_URL=gcs://$BUCKET/ytiq.db"
+  # Anyone can wake the public service. Skip channels refreshed in the last day so that costs no quota.
+  --set-env-vars "LITESTREAM_REPLICA_URL=gcs://$BUCKET/ytiq.db,YTIQ_ADMIN_EMAIL=$ADMIN_EMAIL,YTIQ_STARTUP_SKIP_HOURS=24"
 )
-if ((${#secret_flags[@]})); then
-  args+=(--set-secrets "$(IFS=,; echo "${secret_flags[*]}")")
-else
-  args+=(--clear-secrets)
-fi
+args+=(--set-secrets "$(IFS=,; echo "${secret_flags[*]}")")
 g beta run deploy "$SERVICE" "${args[@]}"
 
-echo "==> Google sign-in for $MEMBER"
-number="$(g projects describe "$PROJECT" --format 'value(projectNumber)')"
-g beta services identity create --service iap.googleapis.com >/dev/null
-g run services add-iam-policy-binding "$SERVICE" --region "$REGION" \
-  --member "serviceAccount:service-${number}@gcp-sa-iap.iam.gserviceaccount.com" --role roles/run.invoker >/dev/null
-g beta iap web add-iam-policy-binding --resource-type cloud-run --service "$SERVICE" --region "$REGION" \
-  --member "$MEMBER" --role roles/iap.httpsResourceAccessor >/dev/null
-
 echo
-echo "ytiq is live at: $(g run services describe "$SERVICE" --region "$REGION" --format 'value(status.url)')"
+url="$(g run services describe "$SERVICE" --region "$REGION" --format 'value(status.url)')"
+echo "ytiq is live at: $url"
+echo "Sign in as $ADMIN_EMAIL, then make a Claude token in Settings. MCP is at $url/mcp"
