@@ -51,6 +51,11 @@ for pair in "${SECRETS[@]}"; do
   if [[ -n "$(g secrets versions list "$name" --filter state:ENABLED --limit 1 --format 'value(name)')" ]]; then
     secret_flags+=("$env=$name:latest")
     echo "    $name: set"
+    # ytiq refuses to start with a shorter password, which would fail the deploy after the build.
+    if [[ "$name" == admin-password ]] && (( $(g secrets versions access latest --secret "$name" | wc -c) < 12 )); then
+      echo "admin-password is shorter than 12 characters. Set a longer one: just secret admin-password" >&2
+      exit 1
+    fi
   else
     echo "    $name: empty (skipped)"
     if [[ "$name" == admin-password ]]; then
