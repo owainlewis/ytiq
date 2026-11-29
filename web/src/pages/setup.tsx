@@ -1,35 +1,27 @@
 import { useState, type ReactNode } from "react"
-import { ArrowRight, Check, KeyRound, Sparkles, Users } from "lucide-react"
+import { ArrowRight, Check, KeyRound, Users } from "lucide-react"
 import { useNavigate } from "react-router"
 
 import { Button } from "@/components/ui/button"
 import { Label } from "@/components/ui/label"
 import { AddChannelForm } from "@/components/add-channel-form"
+import { FullPage, FullPageCard } from "@/components/full-page"
 import { KeyField } from "@/components/key-field"
-import { ClaudeKeyGuide, SupadataKeyGuide, YouTubeKeyGuide } from "@/components/key-guides"
+import { YouTubeKeyGuide } from "@/components/key-guides"
 import { ChannelAvatar } from "@/components/video-card"
 import { useChannels, useSettings } from "@/lib/api"
 import { compact } from "@/lib/format"
 import { cn } from "@/lib/utils"
 
-const STEPS = ["Connect YouTube", "Turn on Analyze", "Add channels"]
+const STEPS = ["Connect YouTube", "Add channels"]
 
-/** First-run setup. Three steps, each one screen, then straight into the feed. */
+/** First-run setup. Two steps, each one screen, then straight into the feed. */
 export function SetupPage() {
   const { data: settings } = useSettings()
   const [step, setStep] = useState(0)
 
   return (
-    <div className="flex min-h-svh flex-col items-center bg-muted/30 px-4 py-10 md:py-16">
-      <div className="mb-8 flex items-center gap-2">
-        <div className="flex size-8 items-center justify-center rounded-lg bg-primary text-primary-foreground">
-          <svg viewBox="0 0 24 24" className="size-4 fill-current" aria-hidden>
-            <path d="M8 5.5v13l10.5-6.5z" />
-          </svg>
-        </div>
-        <span className="text-lg font-semibold tracking-tight">ytiq</span>
-      </div>
-
+    <FullPage>
       <ol className="mb-6 flex items-center gap-2 text-xs">
         {STEPS.map((label, i) => (
           <li key={label} className="flex items-center gap-2">
@@ -54,12 +46,12 @@ export function SetupPage() {
         ))}
       </ol>
 
-      <div className="w-full max-w-lg rounded-2xl bg-card p-6 shadow-sm ring-1 ring-foreground/10 md:p-8">
+      <FullPageCard>
         {step === 0 && (
           <Step
             icon={<KeyRound className="size-5" />}
             title="Connect YouTube"
-            description="ytiq reads public video stats with your own free YouTube API key. It takes about two minutes, and the key stays on this computer."
+            description="ytiq reads public video stats with your own free YouTube API key. It takes about two minutes, and the key stays in your ytiq database."
           >
             <YouTubeKeyGuide />
             <div className="flex flex-col gap-2">
@@ -77,37 +69,9 @@ export function SetupPage() {
           </Step>
         )}
 
-        {step === 1 && (
-          <Step
-            icon={<Sparkles className="size-5" />}
-            title="Turn on Analyze"
-            optional
-            description="Analyze breaks down why a video works: the topic, the angle and the hook. It needs two more keys. You can skip this and add them later in Settings."
-          >
-            <div className="flex flex-col gap-2">
-              <Label>Supadata key</Label>
-              <SupadataKeyGuide />
-              <KeyField name="supadata_api_key" state={settings?.supadata_api_key} placeholder="sd_…" />
-            </div>
-            <div className="flex flex-col gap-2">
-              <Label>Claude API key</Label>
-              <ClaudeKeyGuide />
-              <KeyField name="anthropic_api_key" state={settings?.anthropic_api_key} placeholder="sk-ant-…" />
-            </div>
-            <div className="flex items-center justify-between">
-              <Button variant="ghost" onClick={() => setStep(0)}>
-                Back
-              </Button>
-              <Button onClick={() => setStep(2)}>
-                {settings?.supadata_api_key.set && settings?.anthropic_api_key.set ? "Continue" : "Skip for now"} <ArrowRight />
-              </Button>
-            </div>
-          </Step>
-        )}
-
-        {step === 2 && <ChannelsStep onBack={() => setStep(1)} />}
-      </div>
-    </div>
+        {step === 1 && <ChannelsStep onBack={() => setStep(0)} />}
+      </FullPageCard>
+    </FullPage>
   )
 }
 
@@ -150,23 +114,18 @@ function Step({
   icon,
   title,
   description,
-  optional,
   children,
 }: {
   icon: ReactNode
   title: string
   description: string
-  optional?: boolean
   children: ReactNode
 }) {
   return (
     <div className="flex flex-col gap-5">
       <div className="flex flex-col gap-2">
         <div className="flex size-10 items-center justify-center rounded-xl bg-muted">{icon}</div>
-        <h1 className="mt-2 flex items-center gap-2 text-xl font-semibold tracking-tight">
-          {title}
-          {optional && <span className="rounded-full bg-muted px-2 py-0.5 text-xs font-normal text-muted-foreground">Optional</span>}
-        </h1>
+        <h1 className="mt-2 text-xl font-semibold tracking-tight">{title}</h1>
         <p className="text-sm text-muted-foreground">{description}</p>
       </div>
       {children}

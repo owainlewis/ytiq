@@ -36,17 +36,8 @@ export function YouTubeKeyGuide() {
 export function SupadataKeyGuide() {
   return (
     <p className="text-sm text-muted-foreground">
-      Fetches the video's transcript. <Link href="https://dash.supadata.ai">Sign up at Supadata</Link> and copy the key from
+      Lets Claude read a video's transcript over MCP. Each video is fetched once, then kept. <Link href="https://dash.supadata.ai">Sign up at Supadata</Link> and copy the key from
       the dashboard. The free plan covers 100 videos a month.
-    </p>
-  )
-}
-
-export function ClaudeKeyGuide() {
-  return (
-    <p className="text-sm text-muted-foreground">
-      Studies the video and writes the breakdown. <Link href="https://console.anthropic.com/settings/keys">Create a key</Link>{" "}
-      in the Claude Console and add some credit. You pay per video you analyze.
     </p>
   )
 }

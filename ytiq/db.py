@@ -64,21 +64,39 @@ CREATE TABLE IF NOT EXISTS board_items (
     PRIMARY KEY (board_id, video_id)
 );
 
--- Kept apart from analyses so a failed Claude call doesn't throw away a paid transcript.
+-- Fetched by the MCP get_transcript tool. Each one costs Supadata credits, so it is kept.
 CREATE TABLE IF NOT EXISTS video_transcripts (
     video_id    TEXT PRIMARY KEY REFERENCES videos(id) ON DELETE CASCADE,
     content     TEXT,                              -- NULL when the video has none
     fetched_at  TEXT NOT NULL
 );
 
-CREATE TABLE IF NOT EXISTS video_analyses (
-    video_id    TEXT PRIMARY KEY REFERENCES videos(id) ON DELETE CASCADE,
-    analysis    TEXT NOT NULL,                     -- JSON, see analysis.Analysis
-    model       TEXT NOT NULL,
-    created_at  TEXT NOT NULL DEFAULT (datetime('now'))
+-- Accounts, web sessions and MCP tokens. Tokens are stored as SHA-256 only. See auth.py.
+CREATE TABLE IF NOT EXISTS users (
+    id            INTEGER PRIMARY KEY,
+    email         TEXT NOT NULL UNIQUE COLLATE NOCASE,
+    password_hash TEXT NOT NULL,
+    created_at    TEXT NOT NULL
 );
 
--- API keys saved from the setup screen. See settings.py.
+CREATE TABLE IF NOT EXISTS sessions (
+    token_hash TEXT PRIMARY KEY,
+    user_id    INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    created_at TEXT NOT NULL,
+    expires_at TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS api_tokens (
+    id           INTEGER PRIMARY KEY,
+    user_id      INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    name         TEXT NOT NULL,
+    token_hash   TEXT NOT NULL UNIQUE,
+    prefix       TEXT NOT NULL,                    -- first 12 characters, to tell tokens apart
+    created_at   TEXT NOT NULL,
+    last_used_at TEXT
+);
+
+-- API keys saved from the setup screen, and my_channel_id. See settings.py.
 CREATE TABLE IF NOT EXISTS settings (
     name  TEXT PRIMARY KEY,
     value TEXT NOT NULL

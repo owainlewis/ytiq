@@ -1,4 +1,4 @@
-"""Transcripts from Supadata (https://supadata.ai).
+"""Transcripts from Supadata (https://supadata.ai), for the MCP get_transcript tool.
 
 YouTube blocks transcript scraping from cloud servers, so a hosted service
 fetches them. In the default `auto` mode Supadata uses the video's captions
@@ -6,9 +6,13 @@ fetches them. In the default `auto` mode Supadata uses the video's captions
 (2 credits per minute). Videos over 20 minutes come back as a job to poll.
 """
 
+import sqlite3
+import threading
 import time
 
 import httpx
+
+from ytiq import db, sync
 
 API = "https://api.supadata.ai/v1"
 POLL_SECONDS = 1.0
@@ -28,7 +32,7 @@ class Transcripts:
     def get(self, video_id: str) -> str | None:
         """Plain-text transcript, or None if the video has no speech or no transcript."""
         if not self.api_key:
-            raise TranscriptError("Add your Supadata API key in Settings to analyze videos.")
+            raise TranscriptError("Transcripts need a Supadata key. Add it in ytiq Settings.")
         params = {"url": f"https://www.youtube.com/watch?v={video_id}", "text": "true", "mode": "auto"}
         status, body = self._get("/transcript", params)
         if status == 206:
@@ -66,3 +70,25 @@ class Transcripts:
         if (r.status_code == 202 and "jobId" not in body) or (is_job_poll and "status" not in body):
             raise TranscriptError(f"Unexpected response from Supadata: {r.text[:200]}")
         return r.status_code, body
+
+
+# One fetch per video at a time, so two calls for the same video don't both pay.
+_locks: dict[str, threading.Lock] = {}
+_locks_guard = threading.Lock()
+
+
+def stored_or_fetch(conn: sqlite3.Connection, transcripts: Transcripts, video_id: str) -> tuple[str | None, bool]:
+    """The stored transcript, or fetch and store it. Returns (content, fetched_now). Each video is paid for once."""
+    with _locks_guard:
+        lock = _locks.setdefault(video_id, threading.Lock())
+    with lock:
+        row = conn.execute("SELECT content FROM video_transcripts WHERE video_id = ?", (video_id,)).fetchone()
+        if row:
+            return row["content"], False
+        content = transcripts.get(video_id)
+        with db.transaction(conn):
+            conn.execute(
+                "INSERT OR REPLACE INTO video_transcripts (video_id, content, fetched_at) VALUES (?, ?, ?)",
+                (video_id, content, sync.ts(sync.now())),
+            )
+        return content, True

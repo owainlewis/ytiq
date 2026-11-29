@@ -6,10 +6,11 @@ import pytest
 from fastapi.testclient import TestClient
 
 from ytiq import app as app_module
-from ytiq import config, db, sync
+from ytiq import auth, config, db, sync
 from ytiq.youtube import YouTube
 
 CHANNEL_ID = "UC" + "a" * 22
+EMAIL, PASSWORD = "me@example.com", "correct horse battery"
 
 
 def iso(days_ago: float) -> str:
@@ -110,12 +111,25 @@ def yt(conn, fake):
 
 
 @pytest.fixture
-def client(tmp_path, monkeypatch, yt, fake):
+def anon(tmp_path, monkeypatch, yt, fake):
+    """A client that isn't signed in, against a test database with one account."""
     path = tmp_path / "test.db"
     monkeypatch.setattr(db.config, "DB_PATH", path)
+    monkeypatch.setattr(app_module, "login_limiter", auth.LoginLimiter())
     app_module.app.state.refresh_on_start = False
     # Route the API's YouTube client through the fake, against the test database.
     app_module.app.dependency_overrides[app_module.get_yt] = lambda: YouTube(db.connect(path), api_key="test", http=yt.http)
     with TestClient(app_module.app) as c:
+        conn = db.connect(path)
+        auth.set_user(conn, EMAIL, PASSWORD)
+        conn.close()
         yield c
     app_module.app.dependency_overrides.clear()
+
+
+@pytest.fixture
+def client(anon):
+    """A signed-in client."""
+    r = anon.post("/api/auth/login", json={"email": EMAIL, "password": PASSWORD})
+    assert r.status_code == 200, r.text
+    return anon

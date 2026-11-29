@@ -160,11 +160,11 @@ def test_settings_bad_key_is_not_saved(client, no_env_keys):
 
 def test_settings_empty_string_clears(client, no_env_keys):
     app_module.app.dependency_overrides[app_module.get_key_checks] = lambda: {}
-    client.put("/api/settings", json={"supadata_api_key": "sd_123456789012", "anthropic_api_key": "sk-ant-123456789"})
-    assert client.get("/api/status").json()["analyze_configured"] is True
+    client.put("/api/settings", json={"supadata_api_key": "sd_123456789012"})
+    assert client.get("/api/status").json()["transcripts_configured"] is True
     client.put("/api/settings", json={"supadata_api_key": ""})
     assert client.get("/api/settings").json()["supadata_api_key"]["set"] is False
-    assert client.get("/api/status").json()["analyze_configured"] is False
+    assert client.get("/api/status").json()["transcripts_configured"] is False
 
 
 def test_saved_key_wins_over_env(conn, monkeypatch):

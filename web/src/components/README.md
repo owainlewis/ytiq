@@ -4,7 +4,7 @@
 
 Shared React components for the ytiq web app. They sit between the pages in
 `web/src/pages` and the UI primitives in `./ui`. They render videos, boards,
-filters, API key fields and the app shell. Server data comes from the
+filters, API key fields, MCP tokens, full-page cards and the app shell. Server data comes from the
 TanStack Query hooks in `web/src/lib/api.ts`. View state that should survive a
 reload lives in URL search params.
 
@@ -17,8 +17,10 @@ All exports are named. Import with the `@/components/<file>` alias.
 | `add-channel-form.tsx` | `AddChannelForm` |
 | `app-sidebar.tsx` | `AppSidebar` |
 | `filters.tsx` | `useParam`, `SearchFilter`, `ChannelFilter`, `OptionFilter`, `ShortsFilter`, `RANGES` |
+| `full-page.tsx` | `FullPage`, `FullPageCard` |
 | `key-field.tsx` | `KeyField` |
-| `key-guides.tsx` | `YouTubeKeyGuide`, `SupadataKeyGuide`, `ClaudeKeyGuide` |
+| `key-guides.tsx` | `YouTubeKeyGuide`, `SupadataKeyGuide` |
+| `mcp-tokens.tsx` | `McpTokens` |
 | `new-board-dialog.tsx` | `NewBoardDialog` |
 | `page.tsx` | `PageHeader`, `PageBody`, `EmptyState`, `SectionLabel` |
 | `save-menu.tsx` | `SaveMenu` |
@@ -34,7 +36,8 @@ What each export does:
   handle, channel URL or video URL and starts tracking that channel.
 - `AppSidebar()`: the app navigation. Links to `/`, `/outliers`, `/channels`,
   `/boards`, `/boards/:id` and `/settings`. Also shows refresh status, API
-  quota use and the light, dark, system theme switch.
+  quota use, the light, dark, system theme switch, and `Account`: the
+  signed-in email with a sign out button.
 - `useParam(key, fallback = "")`: returns `[value, set]` for one URL search
   param.
 - `SearchFilter()`: title search bound to the `q` param.
@@ -45,11 +48,16 @@ What each export does:
 - `ShortsFilter()`: switch bound to the `shorts` param. On is `"true"`.
 - `RANGES`: `[value, label]` pairs for date ranges: `7`, `30`, `90`, `365`,
   `all`.
+- `FullPage({ children })`: the ytiq mark and name above centered content.
+  Used by the login and setup pages, which sit outside the app shell.
+- `FullPageCard({ children })`: the centered card inside `FullPage`.
 - `KeyField({ name, state?, placeholder, onSaved? })`: paste, check and save
   one API key. `name` is a `KeyName` and `state` is a `KeyState` from
   `@/lib/api`.
-- `YouTubeKeyGuide()`, `SupadataKeyGuide()`, `ClaudeKeyGuide()`: static help
-  text with links for getting each key.
+- `YouTubeKeyGuide()`, `SupadataKeyGuide()`: static help text with links for
+  getting each key.
+- `McpTokens()`: lists MCP tokens, makes new ones and deletes them. A new
+  token is shown once, inside a `claude mcp add` command to copy.
 - `NewBoardDialog({ open, onOpenChange, onCreated?, board? })`: creates a
   board, or edits one when `board` is given.
 - `PageHeader({ title, description?, actions?, children? })`: sticky page
@@ -76,8 +84,8 @@ What each export does:
 - `gridClass`: the shared responsive grid class string.
 - `VideoGrid({ videos, loading?, empty?, showNotes?, className? })`: grid of
   `VideoCard`.
-- `VideoSheet()`: video detail side sheet with the player, stats, analysis,
-  growth chart and board notes.
+- `VideoSheet()`: video detail side sheet with the player, stats, growth chart
+  and board notes.
 
 Subdirectories:
 
@@ -101,7 +109,7 @@ Subdirectories:
   `SidebarProvider`. `web/src/App.tsx` provides the router,
   `QueryClientProvider`, `TooltipProvider` and `Toaster` for every route. It
   mounts `SidebarProvider` and `VideoSheet` only inside `Layout`, so the
-  `/setup` route has neither.
+  `/setup` route and the login page have neither.
 - `scoreTone` has four bands: score 5 or more, 2 or more, 1 or more, and below
   1. `ScoreBadge` renders nothing when `score` is `null`.
 - `VideoCard` treats a video under 7 days old as early. It hides the score
@@ -117,8 +125,10 @@ Subdirectories:
 - `SaveMenu` stops click propagation on its trigger and content, so it can sit
   inside a clickable `VideoCard`.
 - Board note edits in `VideoSheet` save 600 ms after the last change.
-- `AnalysisSection` in `VideoSheet` is keyed by `video.id`, so its state
-  resets when the open video changes.
+- `McpTokens` keeps the new token only in component state. It is gone after a
+  reload, and is cleared when that token is deleted. A blank name is sent as
+  `Claude`.
+- `Account` in `AppSidebar` renders nothing while nobody is signed in.
 
 ## Side Effects
 
@@ -129,24 +139,28 @@ relative to `/api`.
 - `AppSidebar`: reads `GET /boards`, `GET /channels` and `GET /status`. The
   refresh button sends `POST /refresh` (`useRefreshAll`). When `status.running`
   goes from true to false it shows a toast and invalidates every query.
+  `Account` reads `GET /auth/me` and its button sends `POST /auth/logout`
+  (`useLogout`).
 - `AppSidebar` theme switch calls `setTheme` from `web/src/lib/theme.ts`,
   which writes `localStorage` and toggles the `dark` class on `<html>`.
 - `ChannelFilter`: reads `GET /channels`.
 - `KeyField`: `PUT /settings` (`useSaveSettings`).
+- `McpTokens`: reads `GET /tokens`. Sends `POST /tokens` and
+  `DELETE /tokens/:id`. The copy button writes to the clipboard.
 - `NewBoardDialog`: `POST /boards` or `PATCH /boards/:id`.
 - `SaveMenu`: reads `GET /boards`. Sends `POST /boards/:id/items`,
   `DELETE /boards/:id/items/:video` and `POST /boards`. Shows a toast on
   success.
 - `ChannelAvatar`: loads the image from `/api/channels/:id/avatar`.
 - `VideoCard`: loads `video.thumbnail_url` as an image.
-- `VideoSheet`: reads `GET /videos/:id`. Sends `POST /videos/:id/analysis`
-  (with `?redo=true` for a redo), `PATCH /boards/:id/items/:video` for notes
-  and `DELETE /boards/:id/items/:video`. It embeds a
+- `VideoSheet`: reads `GET /videos/:id`. Sends
+  `PATCH /boards/:id/items/:video` for notes and
+  `DELETE /boards/:id/items/:video`. It embeds a
   `https://www.youtube-nocookie.com/embed/:id` iframe.
 - `filters.tsx`, `useOpenVideo` and `VideoSheet` change URL search params,
   which changes browser history.
 - `key-guides.tsx` and `VideoSheet` open external links in a new tab.
-- `page.tsx`, `score-badge.tsx`, `sparkline.tsx` and `video-grid.tsx` have no
+- `full-page.tsx`, `page.tsx`, `score-badge.tsx`, `sparkline.tsx` and `video-grid.tsx` have no
   side effects of their own.
 
 ## Verification

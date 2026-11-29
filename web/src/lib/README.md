@@ -12,13 +12,22 @@ name helper. Pages and components import from here with the `@/lib/...` alias.
 
 Data types returned by the server:
 
-- `Video`, `VideoDetail`, `Analysis`
+- `Video`, `VideoDetail`
 - `Channel`
 - `Board`, `BoardDetail`
-- `Status`
-- `KeyName`, `KeyState`, `Settings`
+- `Status` (includes `api_key_configured` and `transcripts_configured`)
+- `KeyName` (`youtube_api_key` or `supadata_api_key`), `KeyState`, `Settings`
+- `Me` (`email`), `ApiToken`, `NewApiToken` (an `ApiToken` plus the full
+  `token`)
 - `VideoQuery` (filters for the video list: `sort`, `days`, `channel_id`,
   `shorts`, `min_score`, `q`, `limit`)
+
+Errors and sign-out:
+
+- `ApiError`: the `Error` every failed request throws, with `status` and the
+  JSON `body`.
+- `setOnSignedOut(fn)`: sets the function called when a request comes back
+  401. `App.tsx` uses it to show the login page.
 
 URL helper:
 
@@ -29,6 +38,8 @@ Query hooks (TanStack Query):
 
 | Hook | Request | Query key |
 | --- | --- | --- |
+| `useMe()` | `GET /api/auth/me` | `["me"]` |
+| `useTokens()` | `GET /api/tokens` | `["tokens"]` |
 | `useStatus()` | `GET /api/status` | `["status"]` |
 | `useChannels()` | `GET /api/channels` | `["channels"]` |
 | `useChannel(id)` | `GET /api/channels/{id}` | `["channels", id]` |
@@ -42,6 +53,10 @@ Mutation hooks (TanStack Query):
 
 | Hook | Request | On success |
 | --- | --- | --- |
+| `useLogin()` | `POST /api/auth/login` | Drops every query but `["me"]`, sets `["me"]` to the user |
+| `useLogout()` | `POST /api/auth/logout` | On success or failure: drops every query but `["me"]`, sets `["me"]` to signed out |
+| `useCreateToken()` | `POST /api/tokens` | Invalidates `["tokens"]` |
+| `useDeleteToken()` | `DELETE /api/tokens/{id}` | Invalidates `["tokens"]` |
 | `useSaveSettings()` | `PUT /api/settings` | Sets `["settings"]`, invalidates `["status"]` |
 | `useAddChannel()` | `POST /api/channels` | Success toast, invalidates all queries |
 | `useRefreshChannel()` | `POST /api/channels/{id}/refresh` | Success toast, invalidates all queries |
@@ -51,7 +66,6 @@ Mutation hooks (TanStack Query):
 | `useUpdateBoard(id)` | `PATCH /api/boards/{id}` | Invalidates `["boards"]` |
 | `useDeleteBoard()` | `DELETE /api/boards/{id}` | Invalidates all queries |
 | `useBoardItem()` | `POST /api/boards/{boardId}/items`, or `DELETE /api/boards/{boardId}/items/{video}` when `remove` is set | Invalidates all queries |
-| `useAnalyze()` | `POST /api/videos/{videoId}/analysis`, with `?redo=true` when `redo` is set | Writes the analysis into `["video", videoId]` |
 | `useUpdateNote()` | `PATCH /api/boards/{boardId}/items/{videoId}` | Invalidates `["boards", String(boardId)]` and `["video", videoId]` |
 
 ### `format.ts`
@@ -84,8 +98,13 @@ Mutation hooks (TanStack Query):
 
 - Every request goes through the private `request` function in `api.ts`, which
   adds the `/api` prefix to the path.
-- A response that is not OK throws an `Error`. The message is the `detail`
-  field of the JSON body, or the status text if there is none.
+- A response that is not OK throws an `ApiError`. The message is the `detail`
+  field of the JSON body when it is a string, or the status text if not.
+- A 401 from any path except `/auth/me` and `/auth/login` calls the function
+  set by `setOnSignedOut` before it throws.
+- `useMe` treats a 401 as an answer, not an error. It returns
+  `{ signedOut: true, hasUsers }`, where `hasUsers` is false only when the
+  body says `has_users: false`. Its `staleTime` is `Infinity`.
 - A `204` response resolves to `null`.
 - A request sets a body and the `Content-Type: application/json` header only
   when `json` is passed. Other `headers` or `body` values passed in `init` are
@@ -100,7 +119,8 @@ Mutation hooks (TanStack Query):
 - `useStatus` polls every 2 seconds while `running` is true, and every 30
   seconds otherwise.
 - Every mutation hook shows an error toast on failure, except
-  `useSaveSettings`. Its caller must handle the error.
+  `useSaveSettings`, `useLogin` and `useLogout`. Callers of `useSaveSettings`
+  and `useLogin` must handle the error.
 - The theme is stored in `localStorage` under the key `ytiq-theme`. A missing
   value, or blocked storage, means `"system"`.
 - Dark mode is on when the theme is `"dark"`, or when it is `"system"` and the
@@ -115,6 +135,7 @@ Mutation hooks (TanStack Query):
 - UI: `sonner` toasts on mutation errors, and on success for `useAddChannel`
   and `useRefreshChannel`.
 - Cache: mutation hooks write to or invalidate the TanStack Query cache.
+  `useLogin` and `useLogout` remove every cached query except `["me"]`.
 - Storage: `setTheme` writes `ytiq-theme` to `localStorage`.
 - DOM: `theme.ts` toggles the `dark` class on `document.documentElement`.
 - Import time: `theme.ts` applies the stored theme once and adds a `change`

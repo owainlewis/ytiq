@@ -13,7 +13,7 @@ API client live in the subdirectories.
 - `App.tsx`: default export `App`. It mounts `QueryClientProvider`,
   `TooltipProvider` (`delayDuration={300}`), `RouterProvider` and `Toaster`
   (`position="bottom-right"`).
-- Routes in `App.tsx` (`router`):
+- Routes in `App.tsx` (`router`). Every route is wrapped in `RequireAuth`:
   - `/setup`: `SetupPage`, outside `Layout`
   - `/` and `*`: `FeedPage`
   - `/outliers`: `OutliersPage`
@@ -35,11 +35,15 @@ API client live in the subdirectories.
 
 ## Invariants
 
+- [`App.tsx:RequireAuth`] Every route waits for `useMe()`. It renders nothing
+  until it loads, and renders `LoginPage` (with `hasUsers`) in place of the
+  route while nobody is signed in. It registers `setOnSignedOut`, so any later
+  401 from the API sets `["me"]` to signed out and shows the login page.
 - [`App.tsx:RequireKey`] Every route inside `Layout` waits for `useStatus()`.
   It renders nothing until the status loads, and redirects to `/setup` when
   `api_key_configured` is false.
 - [`App.tsx:router`] `/setup` is the only route outside `Layout`, so it has no
-  sidebar and no key check.
+  sidebar and no key check. It still needs a signed-in user.
 - [`App.tsx:Layout`] `Layout` mounts `SidebarProvider`, `AppSidebar` and one
   `VideoSheet`. Components that call `useSidebar` or open a video depend on
   this.
@@ -53,6 +57,7 @@ API client live in the subdirectories.
 
 - [`main.tsx`] Mounts the React tree into the DOM node `root`. It throws at
   startup if that node is missing.
+- [`App.tsx:RequireAuth`] Calls `GET /api/auth/me` through `useMe`.
 - [`App.tsx:RequireKey`] Calls `GET /api/status` through `useStatus` and can
   redirect the browser to `/setup`.
 - [`App.tsx:router`] `createBrowserRouter` reads and writes browser history.

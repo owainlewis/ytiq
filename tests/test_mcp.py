@@ -1,11 +1,10 @@
 import asyncio
 import json
-import os
 import sys
 
 import httpx
 import pytest
-from mcp import Client, StdioServerParameters
+from mcp import Client
 
 from ytiq import db, mcp_server, settings, sync
 from tests.conftest import iso
@@ -84,11 +83,11 @@ def test_lists_every_tool_and_prompt():
     tools, prompts = asyncio.run(run())
     assert {t.name for t in tools} == {
         "status", "search_videos", "get_video", "view_thumbnails", "list_channels", "channel_report",
-        "find_patterns", "list_boards", "get_board", "create_board", "save_to_board", "set_my_channel",
+        "find_patterns", "list_boards", "get_board", "create_board", "save_to_board", "set_my_channel", "get_transcript",
     }
     assert {p.name for p in prompts} == {"idea_scan", "title_study", "review_my_channel"}
     writes = {t.name for t in tools if not t.annotations.read_only_hint}
-    assert writes == {"create_board", "save_to_board", "set_my_channel"}
+    assert writes == {"create_board", "save_to_board", "set_my_channel", "get_transcript"}
 
 
 def test_read_tools_refuse_an_empty_database(mcp_db):
@@ -99,18 +98,6 @@ def test_read_tools_refuse_an_empty_database(mcp_db):
         ("list_boards", {}), ("get_board", {"board_id": 1}),
     ]:
         assert "no tracked channels" in error(name, **args), name
-
-
-def test_stdio_server_starts(tmp_path):
-    params = StdioServerParameters(
-        command=sys.executable, args=["-m", "ytiq", "mcp"], env={**os.environ, "YTIQ_DB_PATH": str(tmp_path / "s.db")}
-    )
-
-    async def run():
-        async with Client(params) as c:
-            return {t.name for t in (await c.list_tools()).tools}
-
-    assert "search_videos" in asyncio.run(run())
 
 
 # --- Videos ------------------------------------------------------------------
@@ -152,13 +139,11 @@ def test_get_video(mcp_db):
     niche(mcp_db)
     mcp_db.execute("INSERT INTO video_snapshots (video_id, taken_at, view_count) VALUES ('a1', ?, 4000)", (iso(1),))
     mcp_db.execute("INSERT INTO video_transcripts (video_id, content, fetched_at) VALUES ('a1', 'hello', ?)", (iso(1),))
-    mcp_db.execute("INSERT INTO video_analyses (video_id, analysis, model) VALUES ('a1', ?, 'm')", (json.dumps({"topic": "AI"}),))
     mcp_db.commit()
 
     v = call("get_video", video_id="a1")
     assert v["snapshots"] == [{"taken_at": iso(1), "views": 4000}]
-    assert v["analysis"]["topic"] == "AI" and v["transcript_status"] == "stored" and "transcript" not in v
-    assert call("get_video", video_id="a1", include_transcript=True)["transcript"] == "hello"
+    assert v["transcript_status"] == "stored" and "transcript" not in v and "analysis" not in v
     assert call("get_video", video_id="a2")["transcript_status"] == "not_fetched"
     assert "search_videos" in error("get_video", video_id="nope")
 
@@ -292,6 +277,37 @@ def test_web_api_sees_mcp_board_writes(client, fake):
     call("save_to_board", board_id=board["id"], video_id="vid00000001", note="pitch")
     items = client.get(f"/api/boards/{board['id']}").json()["items"]
     assert [(i["id"], i["note"]) for i in items] == [("vid00000001", "pitch")]
+
+
+class Supadata:
+    def __init__(self, content="hello world"):
+        self.calls = 0
+        self.content = content
+
+    def __call__(self, request: httpx.Request) -> httpx.Response:
+        self.calls += 1
+        assert request.headers["x-api-key"] == "sd_test"
+        return httpx.Response(200, json={"content": self.content})
+
+
+def test_get_transcript_fetches_once(mcp_db, monkeypatch):
+    niche(mcp_db)
+    settings.put(mcp_db, "supadata_api_key", "sd_test")
+    supadata = Supadata()
+    monkeypatch.setattr(mcp_server, "transcripts_http", httpx.Client(transport=httpx.MockTransport(supadata)))
+
+    first = call("get_transcript", video_id="a1")
+    assert first == {"video_id": "a1", "title": "10 ideas", "status": "stored", "fetched_now": True, "transcript": "hello world"}
+    assert call("get_transcript", video_id="a1")["fetched_now"] is False
+    assert supadata.calls == 1
+    assert call("get_video", video_id="a1")["transcript_status"] == "stored"
+    assert "search_videos" in error("get_transcript", video_id="nope")
+
+
+def test_get_transcript_without_a_key(mcp_db, monkeypatch):
+    niche(mcp_db)
+    monkeypatch.delenv("SUPADATA_API_KEY", raising=False)
+    assert "Supadata key" in error("get_transcript", video_id="a1")
 
 
 def test_no_tool_spends_quota(mcp_db, monkeypatch):
