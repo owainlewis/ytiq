@@ -79,6 +79,12 @@ def test_pull_keeps_my_channel_across_pulls(env):
     assert read(env["out"], "SELECT value FROM settings WHERE name = ?", settings.MY_CHANNEL)[0][0] == A
 
 
+def test_second_pull_is_refused(env):
+    with pull.lock(Path(f"{env['out']}.partial")):
+        with pytest.raises(pull.PullError, match="Another `ytiq pull` is running"):
+            pull.pull(env["replica"])
+
+
 def test_pull_refuses_to_write_the_local_database(env):
     with pytest.raises(pull.PullError, match="local database"):
         pull.pull(env["replica"], out=env["local"])

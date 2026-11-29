@@ -65,7 +65,7 @@ def title_length(title: str) -> str:
 
 
 def duration_bucket(seconds: int | None) -> str | None:
-    if seconds is None:
+    if seconds is None or seconds <= 0:  # sync stores an unknown duration as 0
         return None
     if seconds < 480:
         return "under_8m"
@@ -160,7 +160,7 @@ def features(videos: list[Video], long_form: bool) -> dict:
     out: dict = {name: compare(videos, lambda v, f=fn: f(v.title)) for name, fn in TITLE_FLAGS.items()}
     out["title_length"] = {b: compare(videos, lambda v, b=b: title_length(v.title) == b) for b in TITLE_BUCKETS}
     if long_form:
-        timed = [v for v in videos if v.duration_seconds is not None]
+        timed = [v for v in videos if duration_bucket(v.duration_seconds) is not None]
         out["duration"] = {b: compare(timed, lambda v, b=b: duration_bucket(v.duration_seconds) == b) for b in DURATION_BUCKETS}
     return out
 

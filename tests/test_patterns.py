@@ -29,6 +29,7 @@ def test_buckets_are_half_open():
     assert patterns.duration_bucket(900) == "15_to_24m"
     assert patterns.duration_bucket(1500) == "25m_plus"
     assert patterns.duration_bucket(None) is None
+    assert patterns.duration_bucket(0) is None  # unknown, as sync stores it
 
 
 def test_wilson_interval():
@@ -66,3 +67,11 @@ def test_compare_marks_small_samples():
 def test_features_skip_duration_for_shorts():
     assert "duration" in patterns.features(spec_dataset(), long_form=True)
     assert "duration" not in patterns.features(spec_dataset(), long_form=False)
+
+
+def test_unknown_durations_are_left_out_of_duration_only():
+    videos = spec_dataset() + [Video("A", "10 unknown", 0, True)]
+    out = patterns.features(videos, long_form=True)
+    assert out["duration"]["under_8m"]["with"]["count"] == 0
+    assert out["duration"]["8_to_14m"]["with"]["count"] == 20
+    assert out["has_number"]["with"]["count"] == 11  # still counted for title features

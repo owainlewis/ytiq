@@ -10,7 +10,7 @@ Never print to stdout here: stdout carries the MCP protocol.
 
 import sqlite3
 import statistics
-from contextlib import contextmanager
+from contextlib import ExitStack, contextmanager
 from datetime import timedelta
 from typing import Annotated, Literal
 
@@ -21,7 +21,7 @@ from mcp.types import ToolAnnotations
 from pydantic import Field
 
 from ytiq import config, db, patterns, settings, sync
-from ytiq.pull import PULLED_AT
+from ytiq.pull import PULLED_AT, lock
 from ytiq.queries import CHANNEL_SELECT, board, board_items, board_list, video_detail, video_filters, video_rows
 
 INSTRUCTIONS = """ytiq tracks YouTube channels in one creator's niche and scores each video against its \
@@ -69,14 +69,16 @@ def refuse_if_hosted() -> None:
 @contextmanager
 def connection():
     path = db_path()
-    if HOSTED and not path.exists():
-        raise ToolError(f"No hosted copy at {path}. Run `ytiq pull` first.")
-    conn = db.connect(path)
-    db.init(conn)  # CREATE IF NOT EXISTS: cheap, and makes a fresh database usable
-    try:
+    with ExitStack() as stack:
+        if HOSTED:
+            # Shared with other tool calls; `ytiq pull` takes it exclusively to swap the copy.
+            stack.enter_context(lock(path, exclusive=False))
+            if not path.exists():
+                raise ToolError(f"No hosted copy at {path}. Run `ytiq pull` first.")
+        conn = db.connect(path)
+        stack.callback(conn.close)
+        db.init(conn)  # CREATE IF NOT EXISTS: cheap, and makes a fresh database usable
         yield conn
-    finally:
-        conn.close()
 
 
 def settings_value(conn: sqlite3.Connection, name: str) -> str | None:

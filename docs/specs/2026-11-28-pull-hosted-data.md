@@ -70,6 +70,11 @@ ytiq pull [--replica URL]
      the old copy with the new one.
   Any failure leaves the previous copy as it was and removes the partial
   file.
+- **Locks.** Only one pull runs at a time: a second one exits 1 at once
+  (non-blocking lock on `hosted.db.partial.lock`). Steps 2 to 6 hold an
+  exclusive lock on `hosted.db.lock`, and each hosted MCP tool call holds a
+  shared lock on it, so a `set_my_channel` write can't land on the old copy
+  after step 4 read it, and no tool call has the file open during the swap.
 - **Output.** One line to stdout: path, tracked channels, videos, newest
   refresh. Litestream's stderr passes through on failure.
 

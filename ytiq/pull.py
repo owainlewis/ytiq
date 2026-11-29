@@ -5,10 +5,13 @@ config.HOSTED_DB_PATH. Never writes the local database. Spec:
 docs/specs/2026-11-28-pull-hosted-data.md.
 """
 
+import fcntl
 import os
 import re
 import sqlite3
 import subprocess
+from collections.abc import Iterator
+from contextlib import contextmanager
 from pathlib import Path
 
 from ytiq import config, db, settings, sync
@@ -70,6 +73,19 @@ def previous_my_channel(path: Path) -> str | None:
         return None
 
 
+@contextmanager
+def lock(path: Path, exclusive: bool = True, wait: bool = True) -> Iterator[None]:
+    """A cross-process lock on a `.lock` file next to `path`. Raises BlockingIOError if `wait` is False and it is held."""
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with open(f"{path}.lock", "a") as f:
+        flags = (fcntl.LOCK_EX if exclusive else fcntl.LOCK_SH) | (0 if wait else fcntl.LOCK_NB)
+        fcntl.flock(f, flags)
+        try:
+            yield
+        finally:
+            fcntl.flock(f, fcntl.LOCK_UN)
+
+
 def remove(*paths: Path) -> None:
     for p in paths:
         p.unlink(missing_ok=True)
@@ -119,6 +135,15 @@ def pull(replica: str, out: Path | None = None, local: Path | None = None, binar
     check_litestream(binary)
     out.parent.mkdir(parents=True, exist_ok=True)
     partial = Path(f"{out}.partial")
+    try:
+        # One pull at a time: they share the partial file.
+        with lock(partial, wait=False):
+            return _pull(replica, out, partial, binary)
+    except BlockingIOError:
+        raise PullError("Another `ytiq pull` is running. Wait for it to finish.")
+
+
+def _pull(replica: str, out: Path, partial: Path, binary: str) -> dict:
     remove(partial, *sidecars(partial))
     try:
         result = subprocess.run([binary, "restore", "-o", str(partial), replica], capture_output=True, text=True)
@@ -126,13 +151,16 @@ def pull(replica: str, out: Path | None = None, local: Path | None = None, binar
             raise PullError(f"litestream restore failed:\n{(result.stderr or result.stdout).strip()}")
         if not partial.exists():
             raise PullError(f"No backup found at {replica}.")
-        try:
-            summary = prepare(partial, previous_my_channel(out))
-        except sqlite3.DatabaseError as e:
-            raise PullError(f"The restored database failed its integrity check ({e}). The previous copy is unchanged.")
-        # A stale WAL next to the new file would be applied to it, so drop the old copy's first.
-        remove(*sidecars(out), *sidecars(partial))
-        os.replace(partial, out)
+        # Hold the copy's lock from reading my_channel to the swap, so a hosted MCP
+        # write can't land on the old copy in between and be lost.
+        with lock(out):
+            try:
+                summary = prepare(partial, previous_my_channel(out))
+            except sqlite3.DatabaseError as e:
+                raise PullError(f"The restored database failed its integrity check ({e}). The previous copy is unchanged.")
+            # A stale WAL next to the new file would be applied to it, so drop the old copy's first.
+            remove(*sidecars(out), *sidecars(partial))
+            os.replace(partial, out)
     except BaseException:
         remove(partial, *sidecars(partial))
         raise

@@ -269,7 +269,7 @@ case-insensitively unless stated.
 | `has_year` | `\b(19|20)\d{2}\b` |
 | `has_money` | contains `$`, `£` or `€` |
 | `title_length` | `under_40`, `40_to_59`, `60_plus` characters |
-| `duration` (long only) | `under_8m` (< 480 s), `8_to_14m` (480 to 899), `15_to_24m` (900 to 1499), `25m_plus` |
+| `duration` (long only) | `under_8m` (< 480 s), `8_to_14m` (480 to 899), `15_to_24m` (900 to 1499), `25m_plus`. A duration of 0 (unknown, as sync stores it) is left out of this feature only |
 
 **Per feature value** (a boolean feature has one value, a bucketed feature
 has one per bucket):
