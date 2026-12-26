@@ -1,5 +1,6 @@
 import csv
 import io
+from contextlib import closing
 from datetime import timedelta
 
 import httpx
@@ -33,6 +34,42 @@ def test_channel_feed_and_outliers(client, fake):
 
     assert client.delete(f"/api/channels/{channels[0]['id']}").status_code == 204
     assert client.get("/api/videos").json() == []
+
+
+@pytest.mark.parametrize("param,value", [("limit", -1), ("limit", 0), ("limit", 201), ("offset", -1)])
+def test_video_pagination_rejects_out_of_range(client, param, value):
+    r = client.get("/api/videos", params={param: value})
+    assert r.status_code == 422
+    assert r.json()["detail"][0]["loc"] == ["query", param]
+
+
+def test_video_pagination_and_unbounded_csv(client):
+    # More than the API's page cap, without spending quota or calling YouTube.
+    with closing(db.connect()) as conn, db.transaction(conn):
+        conn.execute("INSERT INTO channels (id, title) VALUES ('test-channel', 'Test Channel')")
+        conn.executemany(
+            "INSERT INTO videos (id, channel_id, title, published_at, view_count) VALUES (?, 'test-channel', ?, ?, ?)",
+            [(f"video{i:06d}", f"Video {i}", "2026-01-01T00:00:00Z", i) for i in range(205)],
+        )
+
+    default = client.get("/api/videos", params={"sort": "views"})
+    assert default.status_code == 200
+    assert len(default.json()) == 60
+
+    first = client.get("/api/videos", params={"sort": "views", "limit": 200, "offset": 0})
+    assert first.status_code == 200
+    assert len(first.json()) == 200
+    assert first.json()[0]["view_count"] == 204
+
+    next_page = client.get("/api/videos", params={"sort": "views", "limit": 1, "offset": 200})
+    assert next_page.status_code == 200
+    assert [v["view_count"] for v in next_page.json()] == [4]
+
+    export = client.get("/api/videos.csv", params={"sort": "views"})
+    assert export.status_code == 200
+    rows = list(csv.DictReader(io.StringIO(export.text)))
+    assert len(rows) == 205
+    assert [int(row["views"]) for row in rows] == list(range(204, -1, -1))
 
 
 def test_csv_export_uses_filters(client, fake):

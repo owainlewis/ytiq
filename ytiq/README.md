@@ -52,7 +52,7 @@ Module roles:
 | `POST /api/channels` | `add_channel` | Body `ChannelIn`. Returns 201. |
 | `POST /api/channels/{channel_id}/refresh` | `refresh_channel` | Returns `{"videos": count}`. |
 | `DELETE /api/channels/{channel_id}` | `untrack_channel` | Sets `tracked = 0`. Returns 204. |
-| `GET /api/videos` | `list_videos` | Query: `sort`, `days`, `channel_id`, `shorts`, `min_score`, `q`, `limit`, `offset`. |
+| `GET /api/videos` | `list_videos` | Query: `sort`, `days`, `channel_id`, `shorts`, `min_score`, `q`, `limit` (1–200, default 60), `offset` (≥ 0, default 0). Invalid bounds return 422. |
 | `GET /api/videos.csv` | `export_videos` | Same filters, no paging, CSV download. |
 | `GET /api/videos/{video_id}` | `get_video` | Adds `description`, `snapshots`, `boards`, `analysis`. 404 if missing. |
 | `POST /api/videos/{video_id}/analysis` | `analyze_video` | Query `redo`. Returns the stored analysis. |
