@@ -8,7 +8,7 @@ import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip
 import { ChannelFilter, OptionFilter, SearchFilter, ShortsFilter, useParam } from "@/components/filters"
 import { EmptyState, PageBody, PageHeader } from "@/components/page"
 import { VideoGrid } from "@/components/video-grid"
-import { useChannels, useVideos, videosCsvUrl } from "@/lib/api"
+import { MAX_VIDEO_LIMIT, useChannels, useVideos, videosCsvUrl } from "@/lib/api"
 
 const PAGE = 60
 
@@ -116,9 +116,9 @@ export function OutliersPage() {
             )
           }
         />
-        {videos && videos.length >= limit && (
+        {videos && limit < MAX_VIDEO_LIMIT && videos.length >= limit && (
           <div className="flex justify-center">
-            <Button variant="outline" onClick={() => setLimit(limit + PAGE)}>
+            <Button variant="outline" onClick={() => setLimit((current) => Math.min(current + PAGE, MAX_VIDEO_LIMIT))}>
               Load more
             </Button>
           </div>

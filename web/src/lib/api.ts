@@ -89,6 +89,9 @@ export type KeyState = { set: boolean; preview: string | null; source: "app" | "
 
 export type Settings = Record<KeyName, KeyState>
 
+// Keep cumulative video requests within the /api/videos pagination bound.
+export const MAX_VIDEO_LIMIT = 200
+
 export type VideoQuery = {
   sort?: string
   days?: string
