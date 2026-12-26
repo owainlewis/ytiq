@@ -6,10 +6,11 @@ import threading
 from contextlib import asynccontextmanager
 from datetime import timedelta
 from pathlib import Path
+from typing import Annotated
 
 import anthropic
 import httpx
-from fastapi import Depends, FastAPI, HTTPException
+from fastapi import Depends, FastAPI, HTTPException, Query
 from fastapi.responses import FileResponse, PlainTextResponse, Response
 from pydantic import BaseModel
 
@@ -270,12 +271,12 @@ def list_videos(
     shorts: bool = False,
     min_score: float | None = None,
     q: str | None = None,
-    limit: int = 60,
-    offset: int = 0,
+    limit: Annotated[int, Query(ge=1, le=200)] = 60,
+    offset: Annotated[int, Query(ge=0)] = 0,
     conn: sqlite3.Connection = Depends(get_conn),
 ):
     where, params = video_filters(days, channel_id, shorts, min_score, q)
-    return video_rows(conn, where, params, sort, min(limit, 200), offset)
+    return video_rows(conn, where, params, sort, limit, offset)
 
 
 CSV_COLUMNS = [

@@ -57,8 +57,9 @@ This folder has no subdirectories.
 - `SetupPage` is the only page routed outside `Layout` in `App.tsx`. It is not
   wrapped by `RequireKey` and renders without the sidebar.
 - `FeedPage` always asks for `sort: "newest"` (`feed.tsx:useVideos` call).
-- `FeedPage` and `OutliersPage` page by 60 (`PAGE`). "Load more" shows only when
-  `videos.length >= limit`, and each click adds `PAGE` to `limit`.
+- `FeedPage` and `OutliersPage` page by 60 (`PAGE`) up to `MAX_VIDEO_LIMIT` (200).
+  "Load more" shows only when `videos.length >= limit` and the limit is below
+  the cap. Each click increases the limit by at most `PAGE`, stopping at 200.
 - `ChannelPage` asks for a fixed `limit: 200` and has no "Load more".
 - `OutliersPage` sends `min_score` as an empty string when the param is `any`
   (`outliers.tsx:query`).

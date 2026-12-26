@@ -20,6 +20,8 @@ Data types returned by the server:
 - `VideoQuery` (filters for the video list: `sort`, `days`, `channel_id`,
   `shorts`, `min_score`, `q`, `limit`)
 
+`MAX_VIDEO_LIMIT` is 200, matching the `/api/videos` bound.
+
 URL helper:
 
 - `videosCsvUrl(query)`: returns the `/api/videos.csv` URL for the same filters

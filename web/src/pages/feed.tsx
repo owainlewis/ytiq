@@ -6,7 +6,7 @@ import { AddChannelForm } from "@/components/add-channel-form"
 import { ChannelFilter, OptionFilter, RANGES, SearchFilter, ShortsFilter, useParam } from "@/components/filters"
 import { EmptyState, PageBody, PageHeader, SectionLabel } from "@/components/page"
 import { VideoGrid } from "@/components/video-grid"
-import { useChannels, useVideos, type Video } from "@/lib/api"
+import { MAX_VIDEO_LIMIT, useChannels, useVideos, type Video } from "@/lib/api"
 import { dayBucket } from "@/lib/format"
 
 const PAGE = 60
@@ -66,9 +66,9 @@ export function FeedPage() {
             </section>
           ))
         )}
-        {videos && videos.length >= limit && (
+        {videos && limit < MAX_VIDEO_LIMIT && videos.length >= limit && (
           <div className="flex justify-center">
-            <Button variant="outline" onClick={() => setLimit(limit + PAGE)}>
+            <Button variant="outline" onClick={() => setLimit((current) => Math.min(current + PAGE, MAX_VIDEO_LIMIT))}>
               Load more
             </Button>
           </div>
