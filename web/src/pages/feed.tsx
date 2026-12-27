@@ -6,13 +6,14 @@ import { AddChannelForm } from "@/components/add-channel-form"
 import { ChannelFilter, OptionFilter, RANGES, SearchFilter, ShortsFilter, useParam } from "@/components/filters"
 import { EmptyState, PageBody, PageHeader, SectionLabel } from "@/components/page"
 import { VideoGrid } from "@/components/video-grid"
-import { useChannels, useVideos, type Video } from "@/lib/api"
+import { useChannels, useStatus, useVideos, type Video } from "@/lib/api"
 import { dayBucket } from "@/lib/format"
 
 const PAGE = 60
 
 export function FeedPage() {
   const { data: channels, isLoading: channelsLoading } = useChannels()
+  const { data: status } = useStatus()
   const [days] = useParam("days", "30")
   const [channel] = useParam("channel_id", "all")
   const [shorts] = useParam("shorts")
@@ -28,7 +29,7 @@ export function FeedPage() {
           <EmptyState
             icon={Users}
             title="Build your niche feed"
-            description="Add the creators you want to keep an eye on. Their latest uploads land here, and their breakout videos show up in Outliers."
+            description="Add the creators you want to keep an eye on. Their latest uploads land here. You can save videos and notes to boards."
           >
             <AddChannelForm autoFocus />
           </EmptyState>
@@ -41,12 +42,12 @@ export function FeedPage() {
 
   return (
     <>
-      <PageHeader title="Feed" description="Latest uploads from the creators you track.">
+      <PageHeader title="Feed" description="Latest observed titles and thumbnails. They may differ from the original packaging.">
         <SearchFilter />
         <ChannelFilter />
         <OptionFilter param="days" fallback="30" options={RANGES} />
         <div className="ml-auto">
-          <ShortsFilter />
+          {status?.analytics_approved && <ShortsFilter />}
         </div>
       </PageHeader>
       <PageBody className="flex flex-col gap-10">

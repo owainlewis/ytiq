@@ -11,7 +11,7 @@ import { ScoreBadge } from "@/components/score-badge"
 import { SaveMenu } from "@/components/save-menu"
 import { Sparkline } from "@/components/sparkline"
 import { ChannelAvatar, useOpenVideo } from "@/components/video-card"
-import { useBoardItem, useUpdateNote, useVideo, type VideoDetail } from "@/lib/api"
+import { useBoardItem, useStatus, useUpdateNote, useVideo, type VideoDetail } from "@/lib/api"
 import { ago, compact, duration } from "@/lib/format"
 
 /** Video detail, opened from anywhere via the ?v=<id> search param. */
@@ -19,7 +19,7 @@ export function VideoSheet() {
   const [params] = useSearchParams()
   const id = params.get("v")
   const open = useOpenVideo()
-  const { data: video, isLoading } = useVideo(id)
+  const { data: video, isLoading, error } = useVideo(id)
 
   return (
     <Sheet open={!!id} onOpenChange={(o) => !o && open(null)}>
@@ -29,7 +29,7 @@ export function VideoSheet() {
             <X />
           </Button>
         </SheetClose>
-        {isLoading || !video ? <SheetSkeleton /> : <Detail video={video} />}
+        {error ? <p className="p-6">Video unavailable. Refresh its channel or open the original on YouTube.</p> : isLoading || !video ? <SheetSkeleton /> : <Detail video={video} />}
       </SheetContent>
     </Sheet>
   )
@@ -46,12 +46,13 @@ function Stat({ label, value, hint }: { label: string; value: React.ReactNode; h
 
 function Detail({ video }: { video: VideoDetail }) {
   const [expanded, setExpanded] = useState(false)
-  const likeRate = video.view_count ? ((video.like_count ?? 0) / video.view_count) * 100 : null
+  const { data: status } = useStatus()
+  const likeRate = status?.analytics_approved && video.view_count ? ((video.like_count ?? 0) / video.view_count) * 100 : null
   const url = `https://www.youtube.com/watch?v=${video.id}`
 
   return (
     <>
-      <div className="aspect-video w-full shrink-0 bg-black">
+      {status?.analytics_approved ? <div className="aspect-video w-full shrink-0 bg-black">
         <iframe
           key={video.id}
           className="size-full"
@@ -60,7 +61,10 @@ function Detail({ video }: { video: VideoDetail }) {
           allow="accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture"
           allowFullScreen
         />
-      </div>
+      </div> : <a href={url} target="_blank" rel="noopener noreferrer" className="flex aspect-video w-full shrink-0 flex-col items-center justify-center gap-3 bg-muted text-sm text-muted-foreground hover:text-foreground">
+        {video.thumbnail_url && <img src={video.thumbnail_url} alt="" className="max-h-[75%] max-w-full rounded object-contain" />}
+        <span className="flex items-center gap-2"><ExternalLink className="size-4" /> Watch on YouTube</span>
+      </a>}
 
       <SheetHeader className="gap-3 px-6 pt-5 pb-0">
         <SheetTitle className="pr-6 text-lg leading-snug">{video.title}</SheetTitle>
@@ -95,7 +99,7 @@ function Detail({ video }: { video: VideoDetail }) {
 
       <div className="flex flex-col gap-6 px-6 py-6">
         <div className="grid grid-cols-2 gap-2 sm:grid-cols-4">
-          <Stat
+          {status?.analytics_approved && <Stat
             label="Outlier score"
             value={
               video.outlier_score != null ? (
@@ -104,22 +108,22 @@ function Detail({ video }: { video: VideoDetail }) {
                 "–"
               )
             }
-          />
+          />}
           <Stat label="Views" value={compact(video.view_count)} />
-          <Stat label="Views / day now" value={video.views_per_day ? compact(video.views_per_day) : "–"} />
-          <Stat label="Like rate" value={likeRate != null ? `${likeRate.toFixed(1)}%` : "–"} />
+          {status?.analytics_approved && <><Stat label="Views / day now" value={video.views_per_day ? compact(video.views_per_day) : "–"} />
+          <Stat label="Like rate" value={likeRate != null ? `${likeRate.toFixed(1)}%` : "–"} /></>}
         </div>
         <p className="-mt-3 text-xs text-muted-foreground">
-          {video.outlier_score != null
+          {status?.analytics_approved && (video.outlier_score != null
             ? `${video.outlier_score.toFixed(1)}× ${video.channel_title}'s median of ${compact(video.channel_median_views)} views. `
-            : "Not enough history on this channel to score yet. "}
+            : "Not enough history on this channel to score yet. ")}
           {compact(video.like_count)} likes · {compact(video.comment_count)} comments
         </p>
 
-        <section>
+        {status?.analytics_approved && <section>
           <h3 className="mb-2 text-sm font-medium">Growth</h3>
           <Sparkline points={video.snapshots} />
-        </section>
+        </section>}
 
         {video.boards.length > 0 && (
           <section className="flex flex-col gap-3">

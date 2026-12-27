@@ -33,7 +33,17 @@ def main():
     user_commands = user.add_subparsers(dest="user_command", required=True)
     add = user_commands.add_parser("add", help="create an account, or set its password if it exists")
     add.add_argument("email")
+    retention = commands.add_parser("retention", help="audit expired metadata and unapproved analytics")
+    retention.add_argument("--db", required=True, help="explicit database path")
+    retention.add_argument("--apply", action="store_true", help="scrub data; dry run by default")
     args = parser.parse_args()
+
+    if args.command == "retention":
+        import json
+        from pathlib import Path
+        from ytiq.retention import run
+        print(json.dumps(run(Path(args.db), args.apply), indent=2))
+        return
 
     if args.command == "user":
         add_user(args.email)

@@ -20,6 +20,7 @@ export type Video = {
   channel_median_views: number | null
   channel_subscribers: number | null
   board_ids: number[]
+  metadata_expired?: boolean
   note?: string
   added_at?: string
 }
@@ -41,7 +42,7 @@ export type Channel = {
   median_views: number | null
   tracked: number
   refreshed_at: string | null
-  videos_30d: number
+  videos_30d: number | null
   last_upload: string | null
   top_score_90d: number | null
 }
@@ -58,6 +59,8 @@ export type Board = {
 export type BoardDetail = Board & { items: Video[] }
 
 export type Status = {
+  analytics_approved: boolean
+  metadata_retention_days: number
   api_key_configured: boolean
   transcripts_configured: boolean
   quota_used: number

@@ -8,6 +8,18 @@
 # set it first with `just secret admin-password`.
 set -euo pipefail
 
+# This revision intentionally deletes expired external data. The owner must
+# review replica/WAL cleanup, rollback and independently verified retention wakes.
+if [[ "${YTIQ_RETENTION_ROLLOUT_APPROVED:-}" != 1 ]]; then
+  echo "Retention rollout not approved. Review docs/standard-mode-retention.md before deploying." >&2
+  exit 1
+fi
+# The existing scale-to-zero configuration needs a separate verified wake.
+if [[ "${YTIQ_RETENTION_WAKE_VERIFIED:-}" != 1 ]]; then
+  echo "No verified independent retention wake. Review docs/standard-mode-retention.md." >&2
+  exit 1
+fi
+
 PROJECT="${YTIQ_PROJECT:?set YTIQ_PROJECT}"
 ADMIN_EMAIL="${YTIQ_ADMIN_EMAIL:?set YTIQ_ADMIN_EMAIL, the email you sign in with}"
 REGION="${YTIQ_REGION:-europe-west2}"
@@ -74,12 +86,13 @@ args=(
   # binding, which orgs with domain-restricted sharing refuse.
   --no-invoker-iam-check --no-iap
   # One instance only: SQLite has one writer. Scale to zero when idle.
+  # The separately verified retention wake is required before this deploy.
   --min-instances 0 --max-instances 1
-  # Keep CPU on between requests so a refresh can finish in the background.
+  # Keep CPU on between requests for the hourly maintenance sweep.
   --no-cpu-throttling
   --cpu 1 --memory 512Mi --execution-environment gen2
-  # Anyone can wake the public service. Skip channels refreshed in the last day so that costs no quota.
-  --set-env-vars "LITESTREAM_REPLICA_URL=gcs://$BUCKET/ytiq.db,YTIQ_ADMIN_EMAIL=$ADMIN_EMAIL,YTIQ_STARTUP_SKIP_HOURS=24"
+  # Standard mode disables startup auto-refresh; legacy config remains for review.
+  --set-env-vars "LITESTREAM_REPLICA_URL=gcs://$BUCKET/ytiq.db,YTIQ_ADMIN_EMAIL=$ADMIN_EMAIL,YTIQ_STARTUP_SKIP_HOURS=24,YTIQ_RETENTION_ROLLOUT_APPROVED=1"
 )
 args+=(--set-secrets "$(IFS=,; echo "${secret_flags[*]}")")
 g beta run deploy "$SERVICE" "${args[@]}"

@@ -8,7 +8,7 @@ import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip
 import { ChannelFilter, OptionFilter, SearchFilter, ShortsFilter, useParam } from "@/components/filters"
 import { EmptyState, PageBody, PageHeader } from "@/components/page"
 import { VideoGrid } from "@/components/video-grid"
-import { useChannels, useVideos, videosCsvUrl } from "@/lib/api"
+import { useChannels, useStatus, useVideos, videosCsvUrl } from "@/lib/api"
 
 const PAGE = 60
 
@@ -19,6 +19,14 @@ const SORTS: [string, string, string][] = [
 ]
 
 export function OutliersPage() {
+  const { data: status } = useStatus()
+  if (!status?.analytics_approved) {
+    return <><PageHeader title="Outliers" /><PageBody><EmptyState icon={Flame} title="Advanced analytics paused" description="Pending verified YouTube approval. Browse current videos in Feed and keep your editorial notes on Boards."><Button asChild><Link to="/">Go to Feed</Link></Button></EmptyState></PageBody></>
+  }
+  return <ApprovedOutliersPage />
+}
+
+function ApprovedOutliersPage() {
   const { data: channels } = useChannels()
   const [sort, setSort] = useParam("sort", "score")
   const [days] = useParam("days", "90")

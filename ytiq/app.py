@@ -1,3 +1,4 @@
+import asyncio
 import csv
 import io
 import logging
@@ -13,8 +14,8 @@ from fastapi.responses import FileResponse, JSONResponse, PlainTextResponse, Res
 from mcp.server.transport_security import TransportSecuritySettings
 from pydantic import BaseModel
 
-from ytiq import auth, config, db, mcp_server, settings, sync
-from ytiq.queries import CHANNEL_SELECT, board, board_items, board_list, video_detail, video_filters, video_rows
+from ytiq import auth, config, db, mcp_server, retention, settings, sync
+from ytiq.queries import channel_select, fresh, board, board_items, board_list, video_detail, video_filters, video_rows
 from ytiq.youtube import QuotaExceeded, Ref, YouTube, YouTubeError
 
 log = logging.getLogger("ytiq")
@@ -23,6 +24,29 @@ log = logging.getLogger("ytiq")
 
 _refresh_lock = threading.Lock()
 refresh_state: dict = {"running": False, "last_run": None, "last_result": None}
+retention_state: dict = {"last_success_at": None, "healthy": None}
+
+
+def maintain_once() -> None:
+    try:
+        retention.maintain()
+    except Exception:
+        retention_state["healthy"] = False
+        raise
+    retention_state.update(last_success_at=sync.ts(sync.now()), healthy=True)
+
+
+async def maintain_periodically(stop: asyncio.Event) -> None:
+    """Run once an hour while the service is up. No network work."""
+    while not stop.is_set():
+        try:
+            await asyncio.wait_for(stop.wait(), timeout=retention.INTERVAL_SECONDS)
+        except TimeoutError:
+            try:
+                await asyncio.to_thread(maintain_once)
+            except Exception:
+                log.exception("Retention maintenance failed")
+
 
 
 def run_refresh(older_than: timedelta = timedelta(0)) -> bool:
@@ -97,11 +121,23 @@ async def lifespan(app: FastAPI):
     conn.close()
     # Refresh once on startup. No timer: further refreshes are manual, to save quota.
     # Channels refreshed recently are skipped so restarts (e.g. --reload) cost nothing.
-    if app.state.refresh_on_start and has_key:
+    if app.state.refresh_on_start and has_key and config.ANALYTICS_APPROVED:
         run_refresh(older_than=timedelta(hours=config.STARTUP_SKIP_HOURS))
-    app.state.mcp_app = build_mcp_app()
-    async with mcp_server.server.session_manager.run():
-        yield
+    stop = asyncio.Event()
+    maintenance = None
+    retention_state.update(last_success_at=None, healthy=None)
+    if not config.ANALYTICS_APPROVED and config.RETENTION_ENABLED:
+        # Fail closed on startup if previously retained local data cannot be scrubbed.
+        await asyncio.to_thread(maintain_once)
+        maintenance = asyncio.create_task(maintain_periodically(stop))
+    try:
+        app.state.mcp_app = build_mcp_app()
+        async with mcp_server.server.session_manager.run():
+            yield
+    finally:
+        stop.set()
+        if maintenance:
+            await maintenance
 
 
 # No /docs or /openapi.json: the service is public, and nothing uses them.
@@ -288,15 +324,18 @@ def put_settings(body: SettingsIn, conn: sqlite3.Connection = Depends(get_conn),
 @api.get("/status")
 def status(conn: sqlite3.Connection = Depends(get_conn), yt: YouTube = Depends(get_yt)):
     counts = conn.execute(
-        """SELECT (SELECT COUNT(*) FROM channels WHERE tracked = 1) AS channels,
-                  (SELECT COUNT(*) FROM videos) AS videos,
+        f"""SELECT (SELECT COUNT(*) FROM channels WHERE tracked = 1) AS channels,
+                  (SELECT COUNT(*) FROM videos WHERE {fresh('fetched_at') if not config.ANALYTICS_APPROVED else '1'}) AS videos,
                   (SELECT MAX(refreshed_at) FROM channels WHERE tracked = 1) AS last_refreshed"""
     ).fetchone()
     return {
         "api_key_configured": bool(settings.get(conn, "youtube_api_key")),
-        "transcripts_configured": bool(settings.get(conn, "supadata_api_key")),
+        "transcripts_configured": config.ANALYTICS_APPROVED and bool(settings.get(conn, "supadata_api_key")),
         "quota_used": yt.quota_used(),
         "quota_limit": config.DAILY_QUOTA_LIMIT,
+        "analytics_approved": config.ANALYTICS_APPROVED,
+        "metadata_retention_days": config.METADATA_RETENTION_DAYS,
+        "retention": {**retention_state, "enabled": config.RETENTION_ENABLED},
         **dict(counts),
         **refresh_state,
     }
@@ -304,6 +343,8 @@ def status(conn: sqlite3.Connection = Depends(get_conn), yt: YouTube = Depends(g
 
 @api.post("/refresh")
 def refresh_all():
+    if not config.ANALYTICS_APPROVED and not config.RETENTION_ENABLED:
+        raise HTTPException(503, "Source collection paused pending approved retention rollout")
     started = run_refresh()
     return {"started": started, **refresh_state}
 
@@ -316,13 +357,13 @@ class ChannelIn(BaseModel):
 
 @api.get("/channels")
 def list_channels(conn: sqlite3.Connection = Depends(get_conn)):
-    rows = conn.execute(CHANNEL_SELECT + " WHERE c.tracked = 1 ORDER BY c.title COLLATE NOCASE").fetchall()
+    rows = conn.execute(channel_select() + " WHERE c.tracked = 1 ORDER BY title COLLATE NOCASE, c.id").fetchall()
     return [dict(r) for r in rows]
 
 
 @api.get("/channels/{channel_id}")
 def get_channel(channel_id: str, conn: sqlite3.Connection = Depends(get_conn)):
-    row = conn.execute(CHANNEL_SELECT + " WHERE c.id = ?", (channel_id,)).fetchone()
+    row = conn.execute(channel_select() + " WHERE c.id = ?", (channel_id,)).fetchone()
     if not row:
         raise HTTPException(404, "Channel not found")
     return dict(row)
@@ -334,7 +375,15 @@ _avatar_http = httpx.Client(timeout=10)
 @api.get("/channels/{channel_id}/avatar", include_in_schema=False)
 def channel_avatar(channel_id: str, conn: sqlite3.Connection = Depends(get_conn)):
     path = sync.avatar_path(channel_id)
+    if not config.ANALYTICS_APPROVED:
+        row = conn.execute(f"SELECT thumbnail_url FROM channels WHERE id = ? AND {fresh('refreshed_at')}", (channel_id,)).fetchone()
+        if not row:
+            raise HTTPException(404, "Refresh required")
+        if path.is_file() and sync.now().timestamp() - path.stat().st_mtime >= 86400 * config.METADATA_RETENTION_DAYS:
+            raise HTTPException(404, "Refresh avatar")
     if not path.is_file():
+        if not config.ANALYTICS_APPROVED and not config.RETENTION_ENABLED:
+            raise HTTPException(404, "Source cache paused pending approved retention rollout")
         row = conn.execute("SELECT thumbnail_url FROM channels WHERE id = ?", (channel_id,)).fetchone()
         if not row or not sync.cache_avatar(_avatar_http, channel_id, row["thumbnail_url"]):
             raise HTTPException(404, "No avatar")
@@ -344,7 +393,7 @@ def channel_avatar(channel_id: str, conn: sqlite3.Connection = Depends(get_conn)
 @api.post("/channels", status_code=201)
 def add_channel(body: ChannelIn, conn: sqlite3.Connection = Depends(get_conn), yt: YouTube = Depends(get_yt)):
     channel_id = youtube_errors(lambda: sync.add_channel(conn, yt, body.input))
-    return dict(conn.execute("SELECT * FROM channels WHERE id = ?", (channel_id,)).fetchone())
+    return dict(conn.execute(channel_select() + " WHERE c.id = ?", (channel_id,)).fetchone())
 
 
 @api.post("/channels/{channel_id}/refresh")
@@ -374,6 +423,8 @@ def list_videos(
     offset: int = 0,
     conn: sqlite3.Connection = Depends(get_conn),
 ):
+    if not config.ANALYTICS_APPROVED and (sort in ("score", "rising") or min_score is not None):
+        raise HTTPException(403, "Advanced analytics disabled pending verified YouTube approval")
     where, params = video_filters(days, channel_id, shorts, min_score, q)
     return video_rows(conn, where, params, sort, min(limit, 200), offset)
 
@@ -413,12 +464,14 @@ def export_videos(
     conn: sqlite3.Connection = Depends(get_conn),
 ):
     """Same filters as /api/videos, without paging, as a CSV for spreadsheets or Claude."""
+    if not config.ANALYTICS_APPROVED and (sort in ("score", "rising") or min_score is not None):
+        raise HTTPException(403, "Advanced analytics disabled pending verified YouTube approval")
     where, params = video_filters(days, channel_id, shorts, min_score, q)
     out = io.StringIO()
     writer = csv.writer(out)
     writer.writerow([name for name, _ in CSV_COLUMNS])
     for v in video_rows(conn, where, params, sort, -1, 0):  # LIMIT -1: every row
-        v["format"] = "short" if v["is_short"] else "long"
+        v["format"] = ("short" if v["is_short"] else "long") if config.ANALYTICS_APPROVED else "unknown"
         v["url"] = f"https://www.youtube.com/watch?v={v['id']}"
         if v["outlier_score"] is not None:
             v["outlier_score"] = round(v["outlier_score"], 2)

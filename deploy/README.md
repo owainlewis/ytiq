@@ -8,9 +8,11 @@ Runs ytiq on Google Cloud Run for one person, as a public service with ytiq's ow
 - **Database**: SQLite lives on the container's disk, which is wiped when the instance stops. [Litestream](https://litestream.io) copies every write to a Cloud Storage bucket about once a second, and `entrypoint.sh` restores the file from the bucket when an instance starts.
 - **Sign-in**: the service is public (`--no-invoker-iam-check`, which works even where the org blocks `allUsers`). The web app needs an email and password (a session cookie), and `/mcp` needs a bearer token made in Settings. The default account is `YTIQ_ADMIN_EMAIL`, with its password from the `admin-password` secret. Changing the secret and deploying again changes the password.
 - **Keys**: Secret Manager secrets `youtube-api-key` and `supadata-api-key`, passed in as environment variables. A key saved in the app's Settings still wins.
-- **Cost**: min 0 instances, so it scales to zero when idle. CPU stays on while an instance is up so a refresh can finish in the background.
+- **Cost**: min 0 instances, so the service scales to zero when idle. CPU stays on while an instance is up. Standard-mode retention also needs an independently verified scheduled wake, or an explicitly approved always-on configuration change considered separately; this candidate does not change compute settings.
 
 ## Deploy
+
+**Review gate:** This candidate automatically removes expired source data and unapproved history after startup. Review [the retention plan](../docs/standard-mode-retention.md), the production replica/rollback procedure and a monitored independent wake compatible with scale-to-zero. Only then explicitly export `YTIQ_RETENTION_ROLLOUT_APPROVED=1` and `YTIQ_RETENTION_WAKE_VERIFIED=1`. Without both flags the script refuses before any cloud operation.
 
 ```bash
 export YTIQ_PROJECT=your-project-id
