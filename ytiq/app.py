@@ -1,3 +1,4 @@
+import asyncio
 import csv
 import io
 import logging
@@ -13,7 +14,7 @@ from fastapi.responses import FileResponse, JSONResponse, PlainTextResponse, Res
 from mcp.server.transport_security import TransportSecuritySettings
 from pydantic import BaseModel
 
-from ytiq import auth, config, db, mcp_server, settings, sync
+from ytiq import auth, config, db, mcp_server, retention, settings, sync
 from ytiq.queries import channel_select, fresh, board, board_items, board_list, video_detail, video_filters, video_rows
 from ytiq.youtube import QuotaExceeded, Ref, YouTube, YouTubeError
 
@@ -23,6 +24,29 @@ log = logging.getLogger("ytiq")
 
 _refresh_lock = threading.Lock()
 refresh_state: dict = {"running": False, "last_run": None, "last_result": None}
+retention_state: dict = {"last_success_at": None, "healthy": None}
+
+
+def maintain_once() -> None:
+    try:
+        retention.maintain()
+    except Exception:
+        retention_state["healthy"] = False
+        raise
+    retention_state.update(last_success_at=sync.ts(sync.now()), healthy=True)
+
+
+async def maintain_periodically(stop: asyncio.Event) -> None:
+    """Run once an hour while the service is up. No network work."""
+    while not stop.is_set():
+        try:
+            await asyncio.wait_for(stop.wait(), timeout=retention.INTERVAL_SECONDS)
+        except TimeoutError:
+            try:
+                await asyncio.to_thread(maintain_once)
+            except Exception:
+                log.exception("Retention maintenance failed")
+
 
 
 def run_refresh(older_than: timedelta = timedelta(0)) -> bool:
@@ -99,9 +123,20 @@ async def lifespan(app: FastAPI):
     # Channels refreshed recently are skipped so restarts (e.g. --reload) cost nothing.
     if app.state.refresh_on_start and has_key and config.ANALYTICS_APPROVED:
         run_refresh(older_than=timedelta(hours=config.STARTUP_SKIP_HOURS))
-    app.state.mcp_app = build_mcp_app()
-    async with mcp_server.server.session_manager.run():
-        yield
+    stop = asyncio.Event()
+    maintenance = None
+    if not config.ANALYTICS_APPROVED:
+        # Fail closed on startup if previously retained local data cannot be scrubbed.
+        await asyncio.to_thread(maintain_once)
+        maintenance = asyncio.create_task(maintain_periodically(stop))
+    try:
+        app.state.mcp_app = build_mcp_app()
+        async with mcp_server.server.session_manager.run():
+            yield
+    finally:
+        stop.set()
+        if maintenance:
+            await maintenance
 
 
 # No /docs or /openapi.json: the service is public, and nothing uses them.
@@ -288,8 +323,8 @@ def put_settings(body: SettingsIn, conn: sqlite3.Connection = Depends(get_conn),
 @api.get("/status")
 def status(conn: sqlite3.Connection = Depends(get_conn), yt: YouTube = Depends(get_yt)):
     counts = conn.execute(
-        """SELECT (SELECT COUNT(*) FROM channels WHERE tracked = 1) AS channels,
-                  (SELECT COUNT(*) FROM videos) AS videos,
+        f"""SELECT (SELECT COUNT(*) FROM channels WHERE tracked = 1) AS channels,
+                  (SELECT COUNT(*) FROM videos WHERE {fresh('fetched_at') if not config.ANALYTICS_APPROVED else '1'}) AS videos,
                   (SELECT MAX(refreshed_at) FROM channels WHERE tracked = 1) AS last_refreshed"""
     ).fetchone()
     return {
@@ -299,6 +334,7 @@ def status(conn: sqlite3.Connection = Depends(get_conn), yt: YouTube = Depends(g
         "quota_limit": config.DAILY_QUOTA_LIMIT,
         "analytics_approved": config.ANALYTICS_APPROVED,
         "metadata_retention_days": config.METADATA_RETENTION_DAYS,
+        "retention": dict(retention_state),
         **dict(counts),
         **refresh_state,
     }
@@ -318,7 +354,7 @@ class ChannelIn(BaseModel):
 
 @api.get("/channels")
 def list_channels(conn: sqlite3.Connection = Depends(get_conn)):
-    rows = conn.execute(channel_select() + " WHERE c.tracked = 1 ORDER BY c.title COLLATE NOCASE").fetchall()
+    rows = conn.execute(channel_select() + " WHERE c.tracked = 1 ORDER BY title COLLATE NOCASE, c.id").fetchall()
     return [dict(r) for r in rows]
 
 

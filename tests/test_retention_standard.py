@@ -87,3 +87,131 @@ def test_saving_board_reference_only_fetches_selected_video(conn, fake, yt):
     sync.save_video(conn, yt, "https://www.youtube.com/watch?v=saved000001")
     assert conn.execute("SELECT COUNT(*) FROM videos").fetchone()[0] == 1
     assert "playlistItems" not in fake.calls
+
+
+def test_periodic_expiry_and_restart_preserve_notes_and_remove_external_cache(tmp_path, monkeypatch):
+    import asyncio
+    import os
+    import time
+
+    from fastapi.testclient import TestClient
+    from ytiq import app as app_module
+
+    path = tmp_path / "maintenance.db"
+    monkeypatch.setattr(config, "DB_PATH", path)
+    monkeypatch.setattr(retention, "INTERVAL_SECONDS", 0.01)
+    conn = db.connect(path)
+    db.init(conn)
+    saved_channel = CHANNEL_ID
+    unsaved_channel = "UC" + "b" * 22
+    seed(conn, saved_channel, [("saved", "Saved title", 8, 50), ("old", "Old unsaved", 9, 50)])
+    seed(conn, unsaved_channel, [("orphan", "Untracked old title", 3, 50)], tracked=False)
+    with conn:
+        conn.execute("UPDATE channels SET refreshed_at=?", (iso(28),))
+        conn.execute("UPDATE videos SET fetched_at=?", (iso(28),))
+        conn.execute("INSERT INTO boards(id,name) VALUES (1,'Editorial')")
+        conn.execute("INSERT INTO board_items(board_id,video_id,note) VALUES (1,'saved','Original note')")
+        conn.execute("INSERT INTO video_transcripts(video_id,content,fetched_at) VALUES ('saved','External transcript',?)", (iso(1),))
+        conn.execute("INSERT INTO video_snapshots(video_id,taken_at,view_count) VALUES ('saved',?,333)", (iso(1),))
+    config.AVATAR_DIR.mkdir()
+    avatar = config.AVATAR_DIR / f"{saved_channel}.jpg"
+    avatar.write_bytes(b"cached image")
+    unrelated = config.AVATAR_DIR / "keep-my-own-art.jpg"
+    unrelated.write_bytes(b"user file")
+    retention.maintain()
+    assert conn.execute("SELECT title FROM videos WHERE id='saved'").fetchone()[0] == "Saved title"
+    assert conn.execute("SELECT COUNT(*) FROM video_transcripts").fetchone()[0] == 0
+    assert conn.execute("SELECT COUNT(*) FROM video_snapshots").fetchone()[0] == 0
+    assert avatar.exists()
+
+    # The same source rows age past the cutoff in the next scheduled maintenance run.
+    with conn:
+        conn.execute("UPDATE channels SET refreshed_at=?", (iso(retention.EXPIRY_DAYS),))
+        conn.execute("UPDATE videos SET fetched_at=?", (iso(retention.EXPIRY_DAYS),))
+    old = time.time() - (retention.EXPIRY_DAYS + 0.1) * 86400
+    os.utime(avatar, (old, old))
+
+    async def exercise_periodic():
+        stop = asyncio.Event()
+        task = asyncio.create_task(app_module.maintain_periodically(stop))
+        try:
+            for _ in range(100):
+                if app_module.retention_state["healthy"] and not avatar.exists():
+                    break
+                await asyncio.sleep(0.01)
+        finally:
+            stop.set()
+            await task
+
+    asyncio.run(exercise_periodic())
+    assert app_module.retention_state["healthy"]
+    assert not avatar.exists() and unrelated.read_bytes() == b"user file"
+    assert conn.execute("SELECT title FROM videos WHERE id='saved'").fetchone()[0] == "Refresh required"
+    assert conn.execute("SELECT COUNT(*) FROM videos WHERE id IN ('old','orphan')").fetchone()[0] == 0
+    assert conn.execute("SELECT COUNT(*) FROM channels WHERE id=?", (unsaved_channel,)).fetchone()[0] == 0
+    assert conn.execute("SELECT COUNT(*) FROM channels WHERE id=? AND tracked=1", (saved_channel,)).fetchone()[0] == 1
+    # Repeated sweeps don't rewrite already-clean editorial placeholders.
+    changes = conn.total_changes
+    retention.scrub(conn)
+    assert conn.total_changes == changes
+
+    # Simulate independently old metadata restored onto disk before restart.
+    with conn:
+        conn.execute("UPDATE videos SET title='Restored stale source',fetched_at=? WHERE id='saved'", (iso(60),))
+    with TestClient(app_module.app):
+        assert conn.execute("SELECT title FROM videos WHERE id='saved'").fetchone()[0] == "Refresh required"
+        assert conn.execute("SELECT note FROM board_items").fetchone()[0] == "Original note"
+    conn.close()
+
+
+def test_refresh_failure_and_missing_source(conn, fake, yt, monkeypatch):
+    from ytiq.youtube import YouTubeError
+
+    fake.add_channel()
+    fake.add_video("saved000001", 1000, 1)
+    fake.add_video("other000001", 2000, 2)
+    sync.add_channel(conn, yt, "@test")
+    with conn:
+        conn.execute("INSERT INTO boards(id,name) VALUES (1,'Editorial')")
+        conn.execute("INSERT INTO board_items(board_id,video_id,note) VALUES (1,'saved000001','Original note')")
+        conn.execute("UPDATE channels SET refreshed_at=?", (iso(28),))
+        conn.execute("UPDATE videos SET fetched_at=?", (iso(28),))
+    before = conn.execute("SELECT refreshed_at FROM channels").fetchone()[0]
+    with monkeypatch.context() as m:
+        def fail(*_):
+            raise YouTubeError("Transient network failure")
+        m.setattr(yt, "channels_by_ids", fail)
+        with pytest.raises(YouTubeError):
+            sync.refresh_channel(conn, yt, CHANNEL_ID)
+    assert conn.execute("SELECT refreshed_at FROM channels").fetchone()[0] == before
+
+    # A requested video explicitly missing from a successful videos.list call
+    # is different from a network error or an old upload absent from recent IDs.
+    fake.videos.pop("saved000001")
+    fake.videos.pop("other000001")
+    sync.refresh_channel(conn, yt, CHANNEL_ID)
+    assert conn.execute("SELECT fetched_at FROM videos WHERE id='saved000001'").fetchone()[0] is None
+    assert conn.execute("SELECT COUNT(*) FROM videos WHERE id='other000001'").fetchone()[0] == 0
+    assert conn.execute("SELECT note FROM board_items").fetchone()[0] == "Original note"
+    fake.channels.clear()
+    with pytest.raises(YouTubeError, match="no longer exists"):
+        sync.refresh_channel(conn, yt, CHANNEL_ID)
+    assert conn.execute("SELECT title FROM channels").fetchone()[0] == "Refresh required"
+    assert conn.execute("SELECT note FROM board_items").fetchone()[0] == "Original note"
+
+
+def test_stale_channel_order_and_status_count(client, fake):
+    a, b, c = (("UC" + char * 22) for char in "abc")
+    with db.connect() as conn:
+        seed(conn, a, [("stale-a", "Old title", 4, 50)], title="ZZZ hidden old title")
+        seed(conn, b, [("stale-b", "Old title", 8, 50)], title="AAA hidden old title")
+        seed(conn, c, [("fresh-c", "Current title", 2, 1)], title="Current title")
+        conn.execute("UPDATE channels SET refreshed_at=? WHERE id IN (?,?)", (iso(31), a, b))
+        conn.execute("UPDATE videos SET fetched_at=? WHERE id='fresh-c'", (iso(1),))
+        conn.commit()
+    rows = client.get("/api/channels").json()
+    assert [row["id"] for row in rows] == [c,a,b]  # sorted by returned title, not hidden title
+    assert rows[1]["title"] == rows[2]["title"] == "Refresh required"
+    assert client.get("/api/status").json()["videos"] == 1
+    assert call("status")["counts"]["videos"] == 1
+    assert call("status")["counts"]["scored_videos"] is None

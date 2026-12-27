@@ -28,8 +28,9 @@ SELECT v.id, v.channel_id, v.title, v.thumbnail_url, v.published_at, v.duration_
 FROM videos v JOIN channels c ON c.id = v.channel_id
 """
 
-def fresh(column: str) -> str:
-    return f"COALESCE(datetime({column}) > datetime('now', '-{config.METADATA_RETENTION_DAYS} days') AND datetime({column}) <= datetime('now'), 0)"
+def fresh(column: str, *, days: int | None = None) -> str:
+    days = config.METADATA_RETENTION_DAYS if days is None else days
+    return f"COALESCE(datetime({column}) > datetime('now', '-{days} days') AND datetime({column}) <= datetime('now'), 0)"
 
 
 def channel_select() -> str:

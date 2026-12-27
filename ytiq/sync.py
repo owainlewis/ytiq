@@ -17,7 +17,7 @@ from datetime import datetime, timedelta, timezone
 
 import httpx
 
-from ytiq import config
+from ytiq import config, retention
 from ytiq.queries import fresh
 from ytiq.db import transaction
 from ytiq.youtube import Ref, YouTube, YouTubeError, best_thumbnail, parse_duration, parse_ref
@@ -93,6 +93,10 @@ def refresh_channel(conn: sqlite3.Connection, yt: YouTube, channel_id: str, chan
     """Update channel stats and its latest 50 uploads. Costs 3 quota units (2 if channel_item given)."""
     item = channel_item or next(iter(yt.channels_by_ids([channel_id])), None)
     if not item:
+        if not config.ANALYTICS_APPROVED:
+            with transaction(conn):
+                retention.forget_channel(conn, channel_id)
+            avatar_path(channel_id).unlink(missing_ok=True)
         raise YouTubeError(f"Channel {channel_id} no longer exists")
     with transaction(conn):
         upsert_channel(conn, item)
@@ -102,6 +106,12 @@ def refresh_channel(conn: sqlite3.Connection, yt: YouTube, channel_id: str, chan
     items = yt.videos(ids) if ids else []
     store_videos(conn, yt, items)
     with transaction(conn):
+        if not config.ANALYTICS_APPROVED:
+            # Only clear an explicitly requested ID omitted by a successful Data API response.
+            # Being absent from the latest-50 uploads list does not establish deletion.
+            missing = set(ids) - {v["id"] for v in items}
+            if missing:
+                retention.forget_videos(conn, f"id IN ({','.join('?' for _ in missing)})", tuple(missing))
         score_channel(conn, channel_id)
         conn.execute("UPDATE channels SET refreshed_at = ? WHERE id = ?", (ts(now()), channel_id))
     return len(items)
@@ -268,6 +278,10 @@ def save_video(conn: sqlite3.Connection, yt: YouTube, text: str) -> str:
     else:
         channel = yt.channels_by_ids([channel_id])
         if not channel:
+            if not config.ANALYTICS_APPROVED:
+                with transaction(conn):
+                    retention.forget_channel(conn, channel_id)
+                avatar_path(channel_id).unlink(missing_ok=True)
             raise YouTubeError("Channel not found")
         with transaction(conn):
             upsert_channel(conn, channel[0], tracked=False if not conn.execute("SELECT 1 FROM channels WHERE id = ?", (channel_id,)).fetchone() else None)

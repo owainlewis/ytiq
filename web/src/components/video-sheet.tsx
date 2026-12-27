@@ -52,7 +52,7 @@ function Detail({ video }: { video: VideoDetail }) {
 
   return (
     <>
-      <div className="aspect-video w-full shrink-0 bg-black">
+      {status?.analytics_approved ? <div className="aspect-video w-full shrink-0 bg-black">
         <iframe
           key={video.id}
           className="size-full"
@@ -61,7 +61,10 @@ function Detail({ video }: { video: VideoDetail }) {
           allow="accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture"
           allowFullScreen
         />
-      </div>
+      </div> : <a href={url} target="_blank" rel="noopener noreferrer" className="flex aspect-video w-full shrink-0 flex-col items-center justify-center gap-3 bg-muted text-sm text-muted-foreground hover:text-foreground">
+        {video.thumbnail_url && <img src={video.thumbnail_url} alt="" className="max-h-[75%] max-w-full rounded object-contain" />}
+        <span className="flex items-center gap-2"><ExternalLink className="size-4" /> Watch on YouTube</span>
+      </a>}
 
       <SheetHeader className="gap-3 px-6 pt-5 pb-0">
         <SheetTitle className="pr-6 text-lg leading-snug">{video.title}</SheetTitle>

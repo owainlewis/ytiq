@@ -163,13 +163,17 @@ def status() -> dict:
     """How much data ytiq has, how fresh it is, and which channel is the creator's.
     Call this first if results look empty or wrong."""
     with connection() as conn:
-        counts = conn.execute(
-            """SELECT (SELECT COUNT(*) FROM channels WHERE tracked = 1) AS tracked_channels,
-                      (SELECT COUNT(*) FROM videos) AS videos,
-                      (SELECT COUNT(*) FROM videos WHERE outlier_score IS NOT NULL) AS scored_videos,
-                      (SELECT COUNT(*) FROM video_transcripts) AS transcripts,
-                      (SELECT COUNT(*) FROM boards) AS boards"""
-        ).fetchone()
+        if config.ANALYTICS_APPROVED:
+            counts = conn.execute("""SELECT (SELECT COUNT(*) FROM channels WHERE tracked = 1) AS tracked_channels,
+                (SELECT COUNT(*) FROM videos) AS videos,
+                (SELECT COUNT(*) FROM videos WHERE outlier_score IS NOT NULL) AS scored_videos,
+                (SELECT COUNT(*) FROM video_transcripts) AS transcripts,
+                (SELECT COUNT(*) FROM boards) AS boards""").fetchone()
+        else:
+            counts = conn.execute(f"""SELECT (SELECT COUNT(*) FROM channels WHERE tracked = 1) AS tracked_channels,
+                (SELECT COUNT(*) FROM videos WHERE {fresh('fetched_at')}) AS videos,
+                NULL AS scored_videos, NULL AS transcripts,
+                (SELECT COUNT(*) FROM boards) AS boards""").fetchone()
         my_id = settings.get_my_channel(conn)
         mine = conn.execute(channel_select() + " WHERE c.id = ?", (my_id,)).fetchone() if my_id else None
         return {
@@ -311,7 +315,7 @@ def list_channels() -> dict:
     with connection() as conn:
         require_data(conn)
         my_id = settings.get_my_channel(conn)
-        rows = conn.execute(channel_select() + " WHERE c.tracked = 1 ORDER BY c.title COLLATE NOCASE").fetchall()
+        rows = conn.execute(channel_select() + " WHERE c.tracked = 1 ORDER BY title COLLATE NOCASE, c.id").fetchall()
         return {"refreshed": refreshed(conn), "channels": [channel_fields(conn, r, my_id) for r in rows]}
 
 
