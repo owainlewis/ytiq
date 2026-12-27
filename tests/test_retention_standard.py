@@ -353,3 +353,68 @@ def test_runtime_without_rollout_does_not_destroy_history_or_collect(tmp_path, m
         assert conn.execute("SELECT COUNT(*) FROM video_transcripts").fetchone()[0] == 0
         assert conn.execute("SELECT note FROM board_items").fetchone()[0] == "Updated original note"
     conn.close()
+
+
+def test_authenticated_maintenance_wake_proves_each_sweep(client, monkeypatch, fake):
+    """An already-running service must scrub on wake, not return stale health."""
+    import os
+    import time
+
+    from ytiq import app as app_module
+
+    fake.add_channel()
+    fake.add_video("saved000001", 123, 1)
+    fake.add_video("old00000001", 456, 2)
+    assert client.post("/api/channels", json={"input": "@test"}).status_code == 201
+    with db.connect() as conn:
+        conn.execute("UPDATE channels SET refreshed_at=?", (iso(31),))
+        conn.execute("UPDATE videos SET fetched_at=?", (iso(31),))
+        conn.execute("INSERT INTO boards(id,name) VALUES (1,'Editorial')")
+        conn.execute("INSERT INTO board_items(board_id,video_id,note) VALUES (1,'saved000001','Original note')")
+        conn.execute("INSERT INTO video_transcripts(video_id,content,fetched_at) VALUES ('saved000001','External transcript',?)", (iso(1),))
+        conn.execute("INSERT INTO video_snapshots(video_id,taken_at,view_count) VALUES ('saved000001',?,333)", (iso(1),))
+    avatar = config.AVATAR_DIR / f"{CHANNEL_ID}.jpg"
+    assert avatar.exists()
+    old = time.time() - 31 * 86400
+    os.utime(avatar, (old, old))
+    unrelated = config.AVATAR_DIR / "keep-my-art.jpg"
+    unrelated.write_bytes(b"user file")
+    before_calls = list(fake.calls)
+
+    # No session cookie, or rollout disabled: no scrub.
+    session = client.cookies.get(app_module.SESSION_COOKIE)
+    client.cookies.clear()
+    assert client.post("/api/retention/maintain").status_code == 401
+    client.cookies.set(app_module.SESSION_COOKIE, session)
+    with monkeypatch.context() as m:
+        m.setattr(config, "RETENTION_ENABLED", False)
+        assert client.post("/api/retention/maintain").status_code == 503
+    with db.connect() as conn:
+        assert conn.execute("SELECT COUNT(*) FROM video_snapshots").fetchone()[0] == 1
+
+    with monkeypatch.context() as m:
+        def fail():
+            raise OSError("simulated disk error")
+        m.setattr(retention, "maintain", fail)
+        assert client.post("/api/retention/maintain").status_code == 503
+        assert client.get("/api/status").json()["retention"]["healthy"] is False
+
+    response = client.post("/api/retention/maintain")
+    assert response.status_code == 200, response.text
+    result = response.json()
+    assert result["healthy"] and result["last_success_at"]
+    assert result["counts"]["expired_videos"] == 2
+    assert result["counts"]["expired_channels"] == 1
+    assert result["counts"]["snapshots"] == 1 and result["counts"]["transcripts"] == 1
+    assert result["counts"]["avatars_removed"] == 1
+    with db.connect() as conn:
+        assert conn.execute("SELECT title FROM videos WHERE id='saved000001'").fetchone()[0] == "Refresh required"
+        assert conn.execute("SELECT COUNT(*) FROM videos WHERE id='old00000001'").fetchone()[0] == 0
+        assert conn.execute("SELECT title FROM channels").fetchone()[0] == "Refresh required"
+        assert conn.execute("SELECT note FROM board_items").fetchone()[0] == "Original note"
+        assert conn.execute("SELECT COUNT(*) FROM video_snapshots").fetchone()[0] == 0
+        assert conn.execute("SELECT COUNT(*) FROM video_transcripts").fetchone()[0] == 0
+    assert not avatar.exists() and unrelated.read_bytes() == b"user file"
+    assert before_calls == fake.calls
+    # A new request does real work again and is safe to repeat.
+    assert client.post("/api/retention/maintain").json()["counts"]["expired_videos"] == 0
