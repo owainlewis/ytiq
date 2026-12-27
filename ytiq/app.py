@@ -125,7 +125,8 @@ async def lifespan(app: FastAPI):
         run_refresh(older_than=timedelta(hours=config.STARTUP_SKIP_HOURS))
     stop = asyncio.Event()
     maintenance = None
-    if not config.ANALYTICS_APPROVED:
+    retention_state.update(last_success_at=None, healthy=None)
+    if not config.ANALYTICS_APPROVED and config.RETENTION_ENABLED:
         # Fail closed on startup if previously retained local data cannot be scrubbed.
         await asyncio.to_thread(maintain_once)
         maintenance = asyncio.create_task(maintain_periodically(stop))
@@ -334,7 +335,7 @@ def status(conn: sqlite3.Connection = Depends(get_conn), yt: YouTube = Depends(g
         "quota_limit": config.DAILY_QUOTA_LIMIT,
         "analytics_approved": config.ANALYTICS_APPROVED,
         "metadata_retention_days": config.METADATA_RETENTION_DAYS,
-        "retention": dict(retention_state),
+        "retention": {**retention_state, "enabled": config.RETENTION_ENABLED},
         **dict(counts),
         **refresh_state,
     }
@@ -342,6 +343,8 @@ def status(conn: sqlite3.Connection = Depends(get_conn), yt: YouTube = Depends(g
 
 @api.post("/refresh")
 def refresh_all():
+    if not config.ANALYTICS_APPROVED and not config.RETENTION_ENABLED:
+        raise HTTPException(503, "Source collection paused pending approved retention rollout")
     started = run_refresh()
     return {"started": started, **refresh_state}
 
@@ -379,6 +382,8 @@ def channel_avatar(channel_id: str, conn: sqlite3.Connection = Depends(get_conn)
         if path.is_file() and sync.now().timestamp() - path.stat().st_mtime >= 86400 * config.METADATA_RETENTION_DAYS:
             raise HTTPException(404, "Refresh avatar")
     if not path.is_file():
+        if not config.ANALYTICS_APPROVED and not config.RETENTION_ENABLED:
+            raise HTTPException(404, "Source cache paused pending approved retention rollout")
         row = conn.execute("SELECT thumbnail_url FROM channels WHERE id = ?", (channel_id,)).fetchone()
         if not row or not sync.cache_avatar(_avatar_http, channel_id, row["thumbnail_url"]):
             raise HTTPException(404, "No avatar")

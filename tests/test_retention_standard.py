@@ -8,6 +8,7 @@ from tests.test_mcp import call, error, mcp_db, seed
 @pytest.fixture(autouse=True)
 def standard(monkeypatch, legacy_approved_mode):
     monkeypatch.setattr(config, "ANALYTICS_APPROVED", False)
+    monkeypatch.setattr(config, "RETENTION_ENABLED", True)
 
 
 def test_no_new_derived_metadata_and_no_shorts_probe(conn, fake, yt, monkeypatch):
@@ -215,3 +216,140 @@ def test_stale_channel_order_and_status_count(client, fake):
     assert client.get("/api/status").json()["videos"] == 1
     assert call("status")["counts"]["videos"] == 1
     assert call("status")["counts"]["scored_videos"] is None
+
+
+@pytest.mark.parametrize("operation", ["refresh", "save"])
+def test_sweep_between_channel_commit_and_video_insert(tmp_path, fake, monkeypatch, operation):
+    from contextlib import contextmanager
+    from ytiq.youtube import YouTube
+    import httpx
+
+    path = tmp_path / f"{operation}.db"
+    conn, sweeper = db.connect(path), db.connect(path)
+    db.init(conn)
+    seed(conn, CHANNEL_ID, [], tracked=False)
+    with conn:
+        conn.execute("UPDATE channels SET refreshed_at=?", (iso(31),))
+    fake.add_channel()
+    fake.add_video("saved000001", 1000, 1)
+    yt = YouTube(conn, api_key="test", http=httpx.Client(transport=httpx.MockTransport(fake.handler)))
+    transaction = sync.transaction
+    interleaves = []
+
+    @contextmanager
+    def interleave(connection):
+        with transaction(connection):
+            yield
+        # Real second-connection sweep immediately after any channel-only commit,
+        # reproducing the exact window where the old code deleted the channel.
+        if connection.execute("SELECT COUNT(*) FROM videos").fetchone()[0] == 0:
+            interleaves.append(retention.scrub(sweeper))
+
+    monkeypatch.setattr(sync, "transaction", interleave)
+    if operation == "refresh":
+        assert sync.refresh_channel(conn, yt, CHANNEL_ID) == 1
+    else:
+        assert sync.save_video(conn, yt, "https://www.youtube.com/watch?v=saved000001") == "saved000001"
+    assert interleaves
+    assert conn.execute("SELECT title FROM channels WHERE id=?", (CHANNEL_ID,)).fetchone()[0] == "Test Channel"
+    assert conn.execute("SELECT COUNT(*) FROM videos WHERE id='saved000001'").fetchone()[0] == 1
+    conn.close()
+    sweeper.close()
+
+
+def test_explicit_missing_saved_video_clears_source_not_note(conn, fake, yt):
+    from ytiq.youtube import YouTubeError
+
+    fake.add_channel()
+    fake.add_video("saved000001", 1000, 1)
+    sync.save_video(conn, yt, "https://www.youtube.com/watch?v=saved000001")
+    with conn:
+        conn.execute("INSERT INTO boards(id,name) VALUES (1,'Editorial')")
+        conn.execute("INSERT INTO board_items(board_id,video_id,note) VALUES (1,'saved000001','Original note')")
+        conn.execute("UPDATE videos SET fetched_at=?, description='Old description' WHERE id='saved000001'", (iso(31),))
+    fake.videos.clear()
+    with pytest.raises(YouTubeError, match="Video not found"):
+        sync.save_video(conn, yt, "https://www.youtube.com/watch?v=saved000001")
+    result = conn.execute("SELECT title,description,fetched_at FROM videos WHERE id='saved000001'").fetchone()
+    assert tuple(result) == ("Refresh required", None, None)
+    assert conn.execute("SELECT note FROM board_items").fetchone()[0] == "Original note"
+
+
+def test_detail_projection_survives_sweep_after_row_read(tmp_path, monkeypatch):
+    path = tmp_path / "detail.db"
+    conn, sweeper = db.connect(path), db.connect(path)
+    db.init(conn)
+    seed(conn, CHANNEL_ID, [("v1", "Current title", 4, 1)])
+    with conn:
+        conn.execute("UPDATE videos SET fetched_at=?,description='Current description'", (iso(1),))
+    original = queries._video
+
+    def after_row_read(row):
+        projected = original(row)
+        with sweeper:
+            sweeper.execute("UPDATE videos SET fetched_at=?", (iso(31),))
+        retention.scrub(sweeper)
+        return projected
+
+    monkeypatch.setattr(queries, "_video", after_row_read)
+    result = queries.video_detail(conn, "v1")
+    assert result["title"] == "Current title"
+    assert result["description"] == "Current description"
+    assert conn.execute("SELECT COUNT(*) FROM videos").fetchone()[0] == 0
+    conn.close()
+    sweeper.close()
+
+
+def test_runtime_without_rollout_does_not_destroy_history_or_collect(tmp_path, monkeypatch, fake):
+    from fastapi.testclient import TestClient
+    from ytiq import app as app_module, auth
+    from tests.conftest import EMAIL, PASSWORD
+
+    path = tmp_path / "existing.db"
+    monkeypatch.setattr(config, "DB_PATH", path)
+    monkeypatch.setattr(config, "RETENTION_ENABLED", False)
+    conn = db.connect(path)
+    db.init(conn)
+    seed(conn, CHANNEL_ID, [("saved000001", "External old title", 8, 50), ("fresh000001", "Current title", 2, 1)])
+    auth.set_user(conn, EMAIL, PASSWORD)
+    with conn:
+        conn.execute("UPDATE videos SET fetched_at=? WHERE id='saved000001'", (iso(31),))
+        conn.execute("UPDATE videos SET fetched_at=? WHERE id='fresh000001'", (iso(1),))
+        conn.execute("INSERT INTO boards(id,name) VALUES (1,'Editorial')")
+        conn.execute("INSERT INTO board_items(board_id,video_id,note) VALUES (1,'saved000001','Original note')")
+        conn.execute("INSERT INTO video_transcripts(video_id,content,fetched_at) VALUES ('saved000001','External transcript',?)", (iso(31),))
+        conn.execute("INSERT INTO video_snapshots(video_id,taken_at,view_count) VALUES ('saved000001',?,99)", (iso(31),))
+
+    # Existing database opens with stale source reads masked, but no destructive scrub.
+    with TestClient(app_module.app) as api:
+        assert api.post("/api/auth/login", json={"email": EMAIL, "password": PASSWORD}).status_code == 200
+        assert api.get("/api/status").json()["retention"] == {"enabled": False, "healthy": None, "last_success_at": None}
+        assert api.post("/api/refresh").status_code == 503
+        assert api.get("/api/videos?sort=score").status_code == 403
+        assert [v["id"] for v in api.get("/api/videos").json()] == ["fresh000001"]
+        assert api.get("/api/boards/1").json()["items"][0]["title"] == "Refresh required"
+        assert api.patch("/api/boards/1/items/saved000001", json={"note": "Updated original note"}).status_code == 200
+        assert conn.execute("SELECT title FROM videos WHERE id='saved000001'").fetchone()[0] == "External old title"
+        assert conn.execute("SELECT COUNT(*) FROM video_snapshots").fetchone()[0] == 1
+        assert conn.execute("SELECT COUNT(*) FROM video_transcripts").fetchone()[0] == 1
+
+    # Source collection is blocked before any API request.
+    from ytiq.youtube import YouTubeError
+    class NoSource:
+        def videos(self, *_):
+            pytest.fail("unexpected source fetch")
+        def channel(self, *_):
+            pytest.fail("unexpected channel fetch")
+    with pytest.raises(YouTubeError, match="Source collection paused"):
+        sync.save_video(conn, NoSource(), "https://www.youtube.com/watch?v=saved000001")
+    with pytest.raises(YouTubeError, match="Source collection paused"):
+        sync.add_channel(conn, NoSource(), "@test")
+
+    # Only explicit runtime opt-in starts retention of this disposable database.
+    monkeypatch.setattr(config, "RETENTION_ENABLED", True)
+    with TestClient(app_module.app):
+        assert conn.execute("SELECT title FROM videos WHERE id='saved000001'").fetchone()[0] == "Refresh required"
+        assert conn.execute("SELECT COUNT(*) FROM video_snapshots").fetchone()[0] == 0
+        assert conn.execute("SELECT COUNT(*) FROM video_transcripts").fetchone()[0] == 0
+        assert conn.execute("SELECT note FROM board_items").fetchone()[0] == "Updated original note"
+    conn.close()

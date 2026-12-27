@@ -274,6 +274,8 @@ def view_thumbnails(
 ) -> list:
     """See thumbnails as images, at the small size viewers see in a feed (320x180). Each image comes after a line
     with its title, channel, outlier score and views. Use it to study what winning thumbnails have in common."""
+    if not config.ANALYTICS_APPROVED and not config.RETENTION_ENABLED:
+        raise ToolError("Source collection paused pending approved retention rollout")
     with connection() as conn:
         require_data(conn)
         my_id = settings.get_my_channel(conn)

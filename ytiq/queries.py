@@ -124,15 +124,17 @@ def video_filters(
 
 
 def video_detail(conn: sqlite3.Connection, video_id: str) -> dict | None:
-    rows = video_rows(conn, ["v.id = ?"], [video_id], "newest", 1, 0)
-    if not rows and not config.ANALYTICS_APPROVED:
-        saved = conn.execute(video_select() + " WHERE v.id = ? AND EXISTS (SELECT 1 FROM board_items WHERE video_id = v.id)", (video_id,)).fetchone()
-        if saved:
-            rows = [_video(saved)]
-    if not rows:
+    description = "v.description" if config.ANALYTICS_APPROVED else f"CASE WHEN {fresh('v.fetched_at')} THEN v.description ELSE '' END"
+    sql = video_select().replace("FROM videos v", f", {description} AS description FROM videos v", 1)
+    where = " WHERE v.id = ?"
+    if not config.ANALYTICS_APPROVED:
+        where += f" AND ({fresh('v.fetched_at')} OR EXISTS (SELECT 1 FROM board_items WHERE video_id = v.id))"
+    # Description is part of the same read as the rest of the metadata. A
+    # concurrent retention sweep cannot remove the row between two lookups.
+    row = conn.execute(sql + where, (video_id,)).fetchone()
+    if row is None:
         return None
-    video = rows[0]
-    video["description"] = "" if video.get("metadata_expired") else conn.execute("SELECT description FROM videos WHERE id = ?", (video_id,)).fetchone()[0]
+    video = _video(row)
     video["snapshots"] = [
         dict(r)
         for r in conn.execute(

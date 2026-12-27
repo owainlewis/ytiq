@@ -92,7 +92,7 @@ args=(
   --no-cpu-throttling
   --cpu 1 --memory 512Mi --execution-environment gen2
   # Standard mode disables startup auto-refresh; legacy config remains for review.
-  --set-env-vars "LITESTREAM_REPLICA_URL=gcs://$BUCKET/ytiq.db,YTIQ_ADMIN_EMAIL=$ADMIN_EMAIL,YTIQ_STARTUP_SKIP_HOURS=24"
+  --set-env-vars "LITESTREAM_REPLICA_URL=gcs://$BUCKET/ytiq.db,YTIQ_ADMIN_EMAIL=$ADMIN_EMAIL,YTIQ_STARTUP_SKIP_HOURS=24,YTIQ_RETENTION_ROLLOUT_APPROVED=1"
 )
 args+=(--set-secrets "$(IFS=,; echo "${secret_flags[*]}")")
 g beta run deploy "$SERVICE" "${args[@]}"
