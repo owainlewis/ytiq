@@ -7,6 +7,8 @@ caller turns that into its own error.
 import json
 import sqlite3
 
+from ytiq import config
+
 CHANNEL_SELECT = """
 SELECT c.*,
   (SELECT COUNT(*) FROM videos v WHERE v.channel_id = c.id AND v.is_short = 0
@@ -26,6 +28,42 @@ SELECT v.id, v.channel_id, v.title, v.thumbnail_url, v.published_at, v.duration_
 FROM videos v JOIN channels c ON c.id = v.channel_id
 """
 
+def fresh(column: str) -> str:
+    return f"COALESCE(datetime({column}) > datetime('now', '-{config.METADATA_RETENTION_DAYS} days') AND datetime({column}) <= datetime('now'), 0)"
+
+
+def channel_select() -> str:
+    if config.ANALYTICS_APPROVED:
+        return CHANNEL_SELECT
+    fields = ", ".join(f"CASE WHEN {fresh('c.refreshed_at')} THEN c.{k} END AS {k}" for k in (
+        "handle", "thumbnail_url", "subscriber_count", "video_count", "view_count", "uploads_playlist_id"
+    ))
+    return f"""SELECT c.id, c.tracked, c.added_at, c.refreshed_at,
+        CASE WHEN {fresh('c.refreshed_at')} THEN c.title ELSE 'Refresh required' END AS title,
+        {fields}, NULL AS median_views, NULL AS videos_30d, NULL AS last_upload, NULL AS top_score_90d,
+        NOT {fresh('c.refreshed_at')} AS metadata_expired FROM channels c"""
+
+
+def video_select() -> str:
+    if config.ANALYTICS_APPROVED:
+        return VIDEO_SELECT
+    fields = ", ".join(f"CASE WHEN {fresh('v.fetched_at')} THEN v.{k} END AS {k}" for k in (
+        "thumbnail_url", "duration_seconds", "view_count", "like_count", "comment_count"
+    ))
+    return f"""SELECT v.id, v.channel_id,
+        CASE WHEN {fresh('v.fetched_at')} THEN v.title ELSE 'Refresh required' END AS title,
+        CASE WHEN {fresh('v.fetched_at')} THEN v.published_at ELSE '' END AS published_at,
+        {fields}, 0 AS is_short, NULL AS outlier_score, NULL AS views_per_day,
+        CASE WHEN {fresh('c.refreshed_at')} THEN c.title ELSE 'Refresh required' END AS channel_title,
+        CASE WHEN {fresh('c.refreshed_at')} THEN c.thumbnail_url END AS channel_thumbnail,
+        CASE WHEN {fresh('c.refreshed_at')} THEN c.handle END AS channel_handle,
+        NULL AS channel_median_views,
+        CASE WHEN {fresh('c.refreshed_at')} THEN c.subscriber_count END AS channel_subscribers,
+        (SELECT json_group_array(board_id) FROM board_items b WHERE b.video_id = v.id) AS board_ids,
+        NOT {fresh('v.fetched_at')} AS metadata_expired
+        FROM videos v JOIN channels c ON c.id = v.channel_id"""
+
+
 SORTS = {
     "newest": "v.published_at DESC",
     "score": "v.outlier_score DESC NULLS LAST, v.view_count DESC",
@@ -43,7 +81,10 @@ def _video(row: sqlite3.Row) -> dict:
 
 
 def video_rows(conn, where: list[str], params: list, sort: str, limit: int, offset: int) -> list[dict]:
-    sql = VIDEO_SELECT + (" WHERE " + " AND ".join(where) if where else "")
+    if not config.ANALYTICS_APPROVED:
+        where = [*where, fresh("v.fetched_at")]
+        sort = sort if sort in ("newest", "views") else "newest"
+    sql = video_select() + (" WHERE " + " AND ".join(where) if where else "")
     sql += f" ORDER BY {SORTS.get(sort, SORTS['newest'])} LIMIT ? OFFSET ?"
     return [_video(r) for r in conn.execute(sql, [*params, limit, offset])]
 
@@ -58,7 +99,7 @@ def video_filters(
     max_score: float | None = None,
 ) -> tuple[list[str], list]:
     where, params = [] if channel_id else ["c.tracked = 1"], []
-    if not shorts:
+    if not shorts and config.ANALYTICS_APPROVED:
         where.append("v.is_short = 0")
     if days:
         where.append("v.published_at >= strftime('%Y-%m-%dT%H:%M:%SZ', 'now', ?)")
@@ -69,10 +110,10 @@ def video_filters(
     elif exclude_channel_id:
         where.append("v.channel_id != ?")
         params.append(exclude_channel_id)
-    if min_score is not None:
+    if min_score is not None and config.ANALYTICS_APPROVED:
         where.append("v.outlier_score >= ?")
         params.append(min_score)
-    if max_score is not None:
+    if max_score is not None and config.ANALYTICS_APPROVED:
         where.append("v.outlier_score <= ?")
         params.append(max_score)
     if q:
@@ -83,16 +124,20 @@ def video_filters(
 
 def video_detail(conn: sqlite3.Connection, video_id: str) -> dict | None:
     rows = video_rows(conn, ["v.id = ?"], [video_id], "newest", 1, 0)
+    if not rows and not config.ANALYTICS_APPROVED:
+        saved = conn.execute(video_select() + " WHERE v.id = ? AND EXISTS (SELECT 1 FROM board_items WHERE video_id = v.id)", (video_id,)).fetchone()
+        if saved:
+            rows = [_video(saved)]
     if not rows:
         return None
     video = rows[0]
-    video["description"] = conn.execute("SELECT description FROM videos WHERE id = ?", (video_id,)).fetchone()[0]
+    video["description"] = "" if video.get("metadata_expired") else conn.execute("SELECT description FROM videos WHERE id = ?", (video_id,)).fetchone()[0]
     video["snapshots"] = [
         dict(r)
         for r in conn.execute(
             "SELECT taken_at, view_count FROM video_snapshots WHERE video_id = ? ORDER BY taken_at", (video_id,)
         )
-    ]
+    ] if config.ANALYTICS_APPROVED else []
     video["boards"] = [
         dict(r)
         for r in conn.execute(
@@ -107,10 +152,10 @@ def video_detail(conn: sqlite3.Connection, video_id: str) -> dict | None:
 
 def board_list(conn: sqlite3.Connection) -> list[dict]:
     rows = conn.execute(
-        """SELECT b.*, COUNT(i.video_id) AS item_count,
+        f"""SELECT b.*, COUNT(i.video_id) AS item_count,
              (SELECT json_group_array(thumbnail_url) FROM (
                 SELECT v.thumbnail_url FROM board_items i2 JOIN videos v ON v.id = i2.video_id
-                WHERE i2.board_id = b.id ORDER BY i2.added_at DESC LIMIT 4)) AS covers
+                WHERE i2.board_id = b.id AND ({fresh("v.fetched_at") if not config.ANALYTICS_APPROVED else "1"}) ORDER BY i2.added_at DESC LIMIT 4)) AS covers
            FROM boards b LEFT JOIN board_items i ON i.board_id = b.id
            GROUP BY b.id ORDER BY b.name COLLATE NOCASE"""
     ).fetchall()
@@ -124,7 +169,7 @@ def board(conn: sqlite3.Connection, board_id: int) -> dict | None:
 
 def board_items(conn: sqlite3.Connection, board_id: int) -> list[dict]:
     rows = conn.execute(
-        VIDEO_SELECT.replace("FROM videos v", ", i.note, i.added_at FROM videos v JOIN board_items i ON i.video_id = v.id")
+        video_select().replace("FROM videos v", ", i.note, i.added_at FROM videos v JOIN board_items i ON i.video_id = v.id")
         + " WHERE i.board_id = ? ORDER BY i.added_at DESC",
         (board_id,),
     ).fetchall()

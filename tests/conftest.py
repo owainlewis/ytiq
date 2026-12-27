@@ -133,3 +133,11 @@ def client(anon):
     r = anon.post("/api/auth/login", json={"email": EMAIL, "password": PASSWORD})
     assert r.status_code == 200, r.text
     return anon
+
+
+@pytest.fixture(autouse=True)
+def legacy_approved_mode(monkeypatch):
+    """Legacy tests exercise the historic analytics implementation only.
+    Standard-mode behavior is separately tested with the flag disabled.
+    """
+    monkeypatch.setattr(config, "ANALYTICS_APPROVED", True)

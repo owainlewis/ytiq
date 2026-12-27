@@ -18,6 +18,7 @@ from datetime import datetime, timedelta, timezone
 import httpx
 
 from ytiq import config
+from ytiq.queries import fresh
 from ytiq.db import transaction
 from ytiq.youtube import Ref, YouTube, YouTubeError, best_thumbnail, parse_duration, parse_ref
 
@@ -118,8 +119,8 @@ def refresh_due(conn: sqlite3.Connection, yt: YouTube, older_than: timedelta) ->
             refresh_channel(conn, yt, row["id"])
             done += 1
         except YouTubeError as e:
-            log.warning("Refresh failed for %s: %s", row["title"], e)
-            errors.append(f"{row['title']}: {e}")
+            log.warning("Refresh failed for %s: %s", row["id"], e)
+            errors.append(f"{row['id']}: {e}")
             if "quota" in str(e).lower():
                 break
     return {"refreshed": done, "errors": errors}
@@ -167,7 +168,7 @@ def store_videos(conn: sqlite3.Connection, yt: YouTube, items: list[dict]) -> No
         if sn.get("liveBroadcastContent", "none") != "none":
             continue
         duration = parse_duration(cd.get("duration"))
-        is_short = known_shorts[item["id"]] if item["id"] in known_shorts else yt.is_short(item["id"], duration)
+        is_short = (known_shorts[item["id"]] if item["id"] in known_shorts else yt.is_short(item["id"], duration)) if config.ANALYTICS_APPROVED else False
         views = int(st["viewCount"]) if "viewCount" in st else None
         likes = int(st["likeCount"]) if "likeCount" in st else None
         comments = int(st["commentCount"]) if "commentCount" in st else None
@@ -180,13 +181,13 @@ def store_videos(conn: sqlite3.Connection, yt: YouTube, items: list[dict]) -> No
                      title = excluded.title, description = excluded.description,
                      thumbnail_url = excluded.thumbnail_url, view_count = excluded.view_count,
                      like_count = excluded.like_count, comment_count = excluded.comment_count,
-                     duration_seconds = excluded.duration_seconds, fetched_at = excluded.fetched_at""",
+                     duration_seconds = excluded.duration_seconds, published_at = excluded.published_at, is_short = excluded.is_short, fetched_at = excluded.fetched_at""",
                 (item["id"], sn["channelId"], sn["title"], sn.get("description", ""),
                  best_thumbnail(sn.get("thumbnails", {})), sn["publishedAt"][:19] + "Z",
                  duration, int(is_short), views, likes, comments, ts(t)),
             )
             published = parse_ts(sn["publishedAt"][:19] + "Z")
-            if views is not None and t - published < timedelta(days=SNAPSHOT_MAX_AGE_DAYS):
+            if config.ANALYTICS_APPROVED and views is not None and t - published < timedelta(days=SNAPSHOT_MAX_AGE_DAYS):
                 last = conn.execute(
                     "SELECT taken_at FROM video_snapshots WHERE video_id = ? ORDER BY taken_at DESC LIMIT 1", (item["id"],)
                 ).fetchone()
@@ -195,7 +196,7 @@ def store_videos(conn: sqlite3.Connection, yt: YouTube, items: list[dict]) -> No
                         "INSERT INTO video_snapshots (video_id, taken_at, view_count, like_count, comment_count) VALUES (?, ?, ?, ?, ?)",
                         (item["id"], ts(t), views, likes, comments),
                     )
-            conn.execute("UPDATE videos SET views_per_day = ? WHERE id = ?", (velocity(conn, item["id"], views, published, t), item["id"]))
+            conn.execute("UPDATE videos SET views_per_day = ? WHERE id = ?", (velocity(conn, item["id"], views, published, t) if config.ANALYTICS_APPROVED else None, item["id"]))
 
 
 def velocity(conn: sqlite3.Connection, video_id: str, views: int | None, published: datetime, at: datetime) -> float | None:
@@ -232,6 +233,10 @@ def baseline_median(conn: sqlite3.Connection, channel_id: str, is_short: bool) -
 
 
 def score_channel(conn: sqlite3.Connection, channel_id: str) -> None:
+    if not config.ANALYTICS_APPROVED:
+        conn.execute("UPDATE channels SET median_views = NULL WHERE id = ?", (channel_id,))
+        conn.execute("UPDATE videos SET outlier_score = NULL, views_per_day = NULL WHERE channel_id = ?", (channel_id,))
+        return
     for is_short in (0, 1):
         median = baseline_median(conn, channel_id, bool(is_short))
         if not is_short:
@@ -249,13 +254,13 @@ def save_video(conn: sqlite3.Connection, yt: YouTube, text: str) -> str:
     ref = parse_ref(text)
     if ref.kind != "video":
         raise YouTubeError("That doesn't look like a YouTube video link")
-    if conn.execute("SELECT 1 FROM videos WHERE id = ?", (ref.value,)).fetchone():
+    if conn.execute(f"SELECT 1 FROM videos WHERE id = ? AND ({fresh('fetched_at') if not config.ANALYTICS_APPROVED else '1'})", (ref.value,)).fetchone():
         return ref.value
     items = yt.videos([ref.value])
     if not items:
         raise YouTubeError("Video not found")
     channel_id = items[0]["snippet"]["channelId"]
-    known = conn.execute("SELECT 1 FROM channels WHERE id = ?", (channel_id,)).fetchone()
+    known = conn.execute(f"SELECT 1 FROM channels WHERE id = ? AND ({fresh('refreshed_at') if not config.ANALYTICS_APPROVED else '1'})", (channel_id,)).fetchone()
     if known:
         store_videos(conn, yt, items)
         with transaction(conn):
@@ -265,9 +270,14 @@ def save_video(conn: sqlite3.Connection, yt: YouTube, text: str) -> str:
         if not channel:
             raise YouTubeError("Channel not found")
         with transaction(conn):
-            upsert_channel(conn, channel[0], tracked=False)
+            upsert_channel(conn, channel[0], tracked=False if not conn.execute("SELECT 1 FROM channels WHERE id = ?", (channel_id,)).fetchone() else None)
+        if not config.ANALYTICS_APPROVED:
+            with transaction(conn):
+                conn.execute("UPDATE channels SET refreshed_at = ? WHERE id = ?", (ts(now()), channel_id))
+            store_videos(conn, yt, items)
+            return ref.value
         refresh_channel(conn, yt, channel_id, channel_item=channel[0])
-        if not conn.execute("SELECT 1 FROM videos WHERE id = ?", (ref.value,)).fetchone():
+        if not conn.execute(f"SELECT 1 FROM videos WHERE id = ? AND ({fresh('fetched_at') if not config.ANALYTICS_APPROVED else '1'})", (ref.value,)).fetchone():
             store_videos(conn, yt, items)  # older than the latest 50 uploads
             with transaction(conn):
                 score_channel(conn, channel_id)

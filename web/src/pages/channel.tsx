@@ -10,14 +10,16 @@ import { ScoreBadge } from "@/components/score-badge"
 import { ChannelAvatar } from "@/components/video-card"
 import { VideoGrid } from "@/components/video-grid"
 import { ChannelMenu } from "@/pages/channels"
-import { useChannel, useVideos } from "@/lib/api"
+import { useChannel, useStatus, useVideos } from "@/lib/api"
 import { ago, compact } from "@/lib/format"
 
 export function ChannelPage() {
   const { id = "" } = useParams()
   const navigate = useNavigate()
   const { data: channel, isLoading, error } = useChannel(id)
-  const [sort, setSort] = useParam("sort", "newest")
+  const { data: status } = useStatus()
+  const [requestedSort, setSort] = useParam("sort", "newest")
+  const sort = !status?.analytics_approved && requestedSort === "score" ? "newest" : requestedSort
   const [shorts] = useParam("shorts")
   const { data: videos, isLoading: videosLoading } = useVideos({ channel_id: id, sort, shorts: shorts === "true", limit: 200 })
 
@@ -52,15 +54,13 @@ export function ChannelPage() {
           <ToggleGroupItem value="newest" className="h-8 px-3">
             Latest
           </ToggleGroupItem>
-          <ToggleGroupItem value="score" className="h-8 px-3">
-            Top score
-          </ToggleGroupItem>
+          {status?.analytics_approved && <ToggleGroupItem value="score" className="h-8 px-3">Top score</ToggleGroupItem>}
           <ToggleGroupItem value="views" className="h-8 px-3">
             Most views
           </ToggleGroupItem>
         </ToggleGroup>
         <div className="ml-auto">
-          <ShortsFilter />
+          {status?.analytics_approved && <ShortsFilter />}
         </div>
       </PageHeader>
 
@@ -80,12 +80,12 @@ export function ChannelPage() {
             </div>
             <dl className="grid grid-cols-2 gap-x-8 gap-y-3 text-sm sm:grid-cols-4">
               <Metric label="Subscribers" value={compact(channel.subscriber_count)} />
-              <Metric label="Median views" value={compact(channel.median_views)} />
+              {status?.analytics_approved && <><Metric label="Median views" value={compact(channel.median_views)} />
               <Metric label="Uploads (30d)" value={channel.videos_30d} />
               <Metric
                 label="Best (90d)"
                 value={channel.top_score_90d ? <ScoreBadge score={channel.top_score_90d} median={channel.median_views} /> : "–"}
-              />
+              /></>}
             </dl>
           </div>
         )}

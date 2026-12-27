@@ -7,7 +7,7 @@ import { Skeleton } from "@/components/ui/skeleton"
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip"
 import { ScoreBadge } from "@/components/score-badge"
 import { SaveMenu } from "@/components/save-menu"
-import type { Video } from "@/lib/api"
+import { useStatus, type Video } from "@/lib/api"
 import { ageDays, ago, compact, duration } from "@/lib/format"
 import { cn } from "@/lib/utils"
 
@@ -34,7 +34,8 @@ export function ChannelAvatar({ channelId, name, className }: { channelId: strin
 export function VideoCard({ video, showNote }: { video: Video; showNote?: boolean }) {
   const open = useOpenVideo()
   const saved = video.board_ids.length > 0
-  const early = ageDays(video.published_at) < 7
+  const { data: status } = useStatus()
+  const early = status?.analytics_approved && ageDays(video.published_at) < 7
 
   return (
     <article className="group/card flex min-w-0 cursor-pointer flex-col gap-2.5" onClick={() => open(video.id)}>
@@ -77,10 +78,10 @@ export function VideoCard({ video, showNote }: { video: Video; showNote?: boolea
         </div>
         <div className="flex flex-wrap items-center gap-x-2 gap-y-1 text-xs text-muted-foreground tabular-nums">
           {/* A low score on a days-old video only means it hasn't had time yet. */}
-          {!(early && (video.outlier_score ?? 0) < 1) && <ScoreBadge score={video.outlier_score} median={video.channel_median_views} />}
+          {status?.analytics_approved && !(early && (video.outlier_score ?? 0) < 1) && <ScoreBadge score={video.outlier_score} median={video.channel_median_views} />}
           <span>{compact(video.view_count)} views</span>
           <span aria-hidden>·</span>
-          <span>{ago(video.published_at)}</span>
+          <span>{video.metadata_expired ? "Refresh required" : ago(video.published_at)}</span>
           {early && (
             <Tooltip>
               <TooltipTrigger asChild>
