@@ -23,17 +23,22 @@ log = logging.getLogger("ytiq")
 # --- Background refresh ------------------------------------------------------
 
 _refresh_lock = threading.Lock()
+_retention_lock = threading.Lock()
 refresh_state: dict = {"running": False, "last_run": None, "last_result": None}
 retention_state: dict = {"last_success_at": None, "healthy": None}
 
 
-def maintain_once() -> None:
-    try:
-        retention.maintain()
-    except Exception:
-        retention_state["healthy"] = False
-        raise
-    retention_state.update(last_success_at=sync.ts(sync.now()), healthy=True)
+def maintain_once() -> dict:
+    # Serialize explicit wakes and the periodic sweep. Each successful wake is
+    # a new completed sweep, not just a process-alive signal.
+    with _retention_lock:
+        try:
+            counts = retention.maintain()
+        except Exception:
+            retention_state["healthy"] = False
+            raise
+        retention_state.update(last_success_at=sync.ts(sync.now()), healthy=True)
+        return {**retention_state, "counts": counts}
 
 
 async def maintain_periodically(stop: asyncio.Event) -> None:
@@ -339,6 +344,18 @@ def status(conn: sqlite3.Connection = Depends(get_conn), yt: YouTube = Depends(g
         **dict(counts),
         **refresh_state,
     }
+
+
+@api.post("/retention/maintain")
+def retention_wake():
+    """Authenticated, explicit maintenance wake; requires the approved rollout flag."""
+    if config.ANALYTICS_APPROVED or not config.RETENTION_ENABLED:
+        raise HTTPException(503, "Standard-mode retention rollout is not enabled")
+    try:
+        return maintain_once()
+    except Exception:
+        log.exception("Explicit retention maintenance failed")
+        raise HTTPException(503, "Retention maintenance failed")
 
 
 @api.post("/refresh")
