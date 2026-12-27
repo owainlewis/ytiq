@@ -33,6 +33,10 @@ start: build
 build:
     cd web && pnpm build
 
+# Run the same checks as pull request CI (install dependencies first).
+check:
+    bash tools/check.sh
+
 # Run backend tests
 test:
     uv run pytest

@@ -84,6 +84,8 @@ pnpm dev                         # UI with hot reload on :5173, proxies /api to 
 pnpm build                       # builds into ytiq/static, served by FastAPI
 ```
 
+Run the pull request quality checks with `just check` after installing locked dependencies (`uv sync --frozen`, then `pnpm install --frozen-lockfile` in `web/`). The check uses disposable test data and no configured API keys, runs the existing backend tests and frontend lint/build, and does not deploy. The build rewrites `ytiq/static/`; include any intended changes to its tracked bundle. CI also verifies the bundle is current.
+
 Code layout:
 
 - `ytiq/youtube.py`: API client, URL parsing
